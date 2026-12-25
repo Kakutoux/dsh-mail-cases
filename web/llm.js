@@ -117,6 +117,66 @@ export async function testLlmConnection (config) {
   }
 }
 
+/**
+ * 基于当前 Case 上下文进行多轮 AI 对话
+ * @param {{ baseUrl: string, apiKey: string, model: string }} config
+ * @param {object} caseContext
+ * @param {Array<{ role: string, content: string }>} history
+ */
+export async function chatWithCase (config, caseContext, history) {
+  const baseUrl = normalizeBaseUrl(config && config.baseUrl)
+  const apiKey = String((config && config.apiKey) || '').trim()
+  const model = String((config && config.model) || '').trim()
+
+  if (!baseUrl) throw new Error('未配置模型接口地址（baseUrl）')
+  if (!apiKey) throw new Error('未配置模型 API Key')
+  if (!model) throw new Error('未配置模型名称（model）')
+
+  const c = caseContext && caseContext.caseRow ? caseContext.caseRow : {}
+  const msgs = Array.isArray(caseContext && caseContext.messages) ? caseContext.messages : []
+  const recs = Array.isArray(caseContext && caseContext.records) ? caseContext.records : []
+
+  const asksText = Array.isArray(c.asks) && c.asks.length
+    ? c.asks.map((a, i) => `${i + 1}. ${typeof a === 'string' ? a : a.text || ''}`).join('\n')
+    : '（暂无）'
+  const sugsText = Array.isArray(c.suggestions) && c.suggestions.length
+    ? c.suggestions.map((s, i) => `${i + 1}. ${typeof s === 'string' ? s : s.text || ''}`).join('\n')
+    : '（暂无）'
+  const mailText = msgs.slice(-8).map((m) => {
+    const who = [m.fromName, m.fromAddr].filter(Boolean).join(' ') || '未知'
+    const body = String(m.bodyText || m.bodyZh || '').trim().slice(0, 1800)
+    return `[${m.receivedAt || ''}] ${who}：\n${body}`
+  }).join('\n---\n') || '（暂无消息）'
+  const recText = recs.slice(0, 8).map((r) =>
+    `[${r.at || ''}] ${r.action || ''}${r.detail ? ' | ' + r.detail : ''}${r.nextStep ? ' | 下一步：' + r.nextStep : ''}`
+  ).join('\n') || '（暂无跟进记录）'
+
+  const systemPrompt = [
+    '你是 Mail Cases 的资深外贸与技术支持 AI 助手。请基于以下真实事项上下文回答用户问题，语气专业克制、结论清晰可执行。如用户要求起草英文回复邮件，请给出可直接发送的英文版本并附简要中文说明。不要编造未提及的数据或承诺。',
+    '',
+    `【当前事项】${c.title || '（无标题）'}`,
+    `【客户】${c.customer || '未知'}${c.fromAddrs ? ' <' + c.fromAddrs + '>' : ''}`,
+    `【当前状态】${c.status || 'todo'}`,
+    `【AI 摘要】${c.summary || '（暂无）'}`,
+    `【客户需求】\n${asksText}`,
+    `【现有建议】\n${sugsText}`,
+    `【往来记录（最近 8 条）】\n${mailText}`,
+    `【内部跟进记录】\n${recText}`,
+  ].join('\n')
+
+  const safeHistory = (Array.isArray(history) ? history : [])
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-16)
+    .map((m) => ({ role: m.role, content: m.content.trim().slice(0, 4000) }))
+
+  const reply = await callChatCompletion(
+    { baseUrl, apiKey, model },
+    [{ role: 'system', content: systemPrompt }, ...safeHistory],
+    { maxTokens: 2048, timeoutMs: 90000, jsonMode: false },
+  )
+  return String(reply || '').trim()
+}
+
 async function callChatCompletion (config, messages, options = {}) {
   const endpoint = `${config.baseUrl}/chat/completions`
   const payload = {

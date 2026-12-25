@@ -2878,9 +2878,10 @@ function createEngine() {
     };
     let raf = 0;
     let last = 0;
+    let paused = document.documentElement.getAttribute('data-lite') === 'true';
     const frame = (now)=>{
         raf = 0;
-        if (dead) return;
+        if (dead || paused) return;
         const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60;
         last = now;
         const still = reduced.matches;
@@ -2972,11 +2973,30 @@ function createEngine() {
         if (turning.size || waiting) wake();
     };
     const wake = ()=>{
-        if (!raf && !dead) raf = requestAnimationFrame(frame);
+        if (!raf && !dead && !paused) raf = requestAnimationFrame(frame);
     };
     const invalidateAll = ()=>{
+        if (paused || document.documentElement.getAttribute('data-lite') === 'true') return;
         for (const v of views)v.dirty = true;
         wake();
+    };
+    let styleInvalidateTimer = 0;
+    const invalidateOnStyle = (records)=>{
+        if (paused || document.documentElement.getAttribute('data-lite') === 'true') return;
+        let onlyStyle = true;
+        for (const r of records) {
+            if (r.attributeName !== 'style') {
+                onlyStyle = false;
+                break;
+            }
+        }
+        if (!onlyStyle) {
+            clearTimeout(styleInvalidateTimer);
+            invalidateAll();
+            return;
+        }
+        clearTimeout(styleInvalidateTimer);
+        styleInvalidateTimer = window.setTimeout(invalidateAll, 150);
     };
     const AROUND_REST = 120;
     const scrolling = {
@@ -3239,7 +3259,7 @@ function createEngine() {
         for (const s of lights.values())s.key = false;
         wake();
     }, true);
-    new MutationObserver(invalidateAll).observe(document.documentElement, {
+    new MutationObserver(invalidateOnStyle).observe(document.documentElement, {
         attributes: true,
         attributeFilter: [
             'class',
@@ -3316,6 +3336,23 @@ function createEngine() {
             gl.deleteTexture(p.front.tex);
         },
         wake,
+        invalidateAll,
+        setPaused: (flag)=>{
+            paused = !!flag;
+            if (paused) {
+                clearTimeout(styleInvalidateTimer);
+                if (raf) {
+                    cancelAnimationFrame(raf);
+                    raf = 0;
+                }
+                glCanvas.style.display = 'none';
+                for (const v of views) v.canvas.style.display = 'none';
+            } else if (!dead) {
+                glCanvas.style.display = '';
+                for (const v of views) v.canvas.style.display = '';
+                invalidateAll();
+            }
+        },
         light: (v, how)=>{
             if (v.button === true || how?.press) flash(v, undefined, undefined, undefined, how?.on, how?.press === true && v.button !== true, how?.brief);
             else flash(v, undefined, undefined, how?.on ?? hostOf(v) ?? undefined, undefined, false, how?.brief);
@@ -6088,6 +6125,7 @@ function createMorph(matchWidth, opening, from) {
    * reverse retraction back into the trigger button (~200ms).
    */
   function attachGooeyTrigger(triggerEl, opts = {}) {
+    if (document.documentElement.getAttribute('data-lite') === 'true') return null;
     const eng = getGlassEngine();
     if (!eng || !triggerEl) return null;
     ensurePopupStyles();
@@ -6288,7 +6326,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   root.classList.add('has-bilal-lens');
 
   function ensureHighlightSpan() {
-    const tabs = Array.from(root.querySelectorAll('.seg-tab'));
+    const tabs = Array.from(root.querySelectorAll('.lg-seg-option, .seg-tab'));
     tabs.forEach((btn) => {
       if (!btn.getAttribute('role')) btn.setAttribute('role', 'tab');
       if (!btn.querySelector('.seg-tab-inner')) {
@@ -6298,7 +6336,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
         btn.appendChild(inner);
       }
     });
-    const activeBtn = root.querySelector('.seg-tab.active') || tabs[0];
+    const activeBtn = root.querySelector('.lg-seg-option.active, .seg-tab.active') || tabs[0];
     let hl = root.querySelector('[data-glass-highlight]');
     if (!hl) {
       hl = document.createElement('span');
@@ -6562,7 +6600,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
     return { x: b.left - a.left + w / 2, y: b.top - a.top + h / 2, w, h, r: r >= Math.min(w, h) / 2 - 1 ? null : r };
   };
 
-  let lastActiveEl = root.querySelector('.seg-tab.active');
+  let lastActiveEl = root.querySelector('.lg-seg-option.active, .seg-tab.active');
 
   const sync = (slide) => {
     const keepColor = selectedColor;
@@ -6596,7 +6634,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   sync(false);
 
   const classObs = new MutationObserver(() => {
-    const nowActive = root.querySelector('.seg-tab.active');
+    const nowActive = root.querySelector('.lg-seg-option.active, .seg-tab.active');
     if (nowActive && nowActive !== lastActiveEl) {
       lastActiveEl = nowActive;
       ensureHighlightSpan();
@@ -6714,11 +6752,18 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   return { sync };
 }
 
+let bilalInitialized = false;
+let bilalEngine = null;
+
 function initAllBilalLenses() {
-  const engine = getGlassEngine();
-  if (!engine) return;
+  if (bilalInitialized) return;
+  if (document.documentElement.getAttribute('data-lite') === 'true') return;
+  const eng = getGlassEngine();
+  if (!eng) return;
+  bilalEngine = eng;
+  bilalInitialized = true;
   document.documentElement.classList.add('has-bilal-engine');
-  const targets = document.querySelectorAll('.segmented-tabs');
+  const targets = document.querySelectorAll('.lg-seg-track, .segmented-tabs');
   const controllers = [];
   targets.forEach((el) => {
     const c = mountBilalGlassLens(el, 'liquid');
@@ -6729,6 +6774,7 @@ function initAllBilalLenses() {
     const modal = document.getElementById(id);
     if (!modal) return;
     new MutationObserver(() => {
+      if (document.documentElement.getAttribute('data-lite') === 'true') return;
       if (!modal.classList.contains('hidden')) {
         requestAnimationFrame(() => controllers.forEach((c) => c.sync(false)));
       }
@@ -6736,10 +6782,36 @@ function initAllBilalLenses() {
   });
 }
 
+function setLite(enabled) {
+  const isLite = !!enabled;
+  if (isLite) {
+    document.documentElement.classList.remove('has-bilal-engine');
+    if (bilalEngine && typeof bilalEngine.setPaused === 'function') {
+      bilalEngine.setPaused(true);
+    }
+    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas').forEach((el) => {
+      el.style.display = 'none';
+    });
+  } else {
+    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas').forEach((el) => {
+      el.style.display = '';
+    });
+    if (!bilalInitialized) {
+      initAllBilalLenses();
+    } else {
+      document.documentElement.classList.add('has-bilal-engine');
+      if (bilalEngine && typeof bilalEngine.setPaused === 'function') {
+        bilalEngine.setPaused(false);
+      }
+    }
+  }
+}
+
 window.BilalGlass = {
   getEngine: getGlassEngine,
   mountLens: mountBilalGlassLens,
   attachGooeyTrigger: PopupModule.attachGooeyTrigger,
+  setLite,
 };
 
 if (document.readyState === 'loading') {

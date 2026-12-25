@@ -812,6 +812,24 @@ export class WebStore {
       }))
   }
 
+  updateRecord (recordId, fields) {
+    const id = Number(recordId)
+    if (!id) return false
+    const existing = this.db.prepare('select * from records where id = ?').get(id)
+    if (!existing) return false
+    const action = fields.action !== undefined ? String(fields.action).trim() : existing.action
+    const detail = fields.detail !== undefined ? String(fields.detail).trim() : existing.detail
+    const nextStep = fields.nextStep !== undefined ? String(fields.nextStep).trim() : existing.nextStep
+    const status = fields.status !== undefined ? String(fields.status) : existing.status
+    this.db
+      .prepare('update records set action = ?, detail = ?, nextStep = ?, status = ? where id = ?')
+      .run(action, detail, nextStep, status, id)
+    if (existing.caseId) {
+      this.db.prepare('update cases set updatedAt = ? where id = ?').run(nowIso(), existing.caseId)
+    }
+    return true
+  }
+
   deleteRecord (recordId) {
     this.db.prepare('delete from records where id = ?').run(recordId)
   }

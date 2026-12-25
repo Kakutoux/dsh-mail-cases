@@ -14,8 +14,12 @@
     ? window.matchMedia('(prefers-reduced-motion: reduce)')
     : null;
 
+  function isLiteMode () {
+    return document.documentElement.getAttribute('data-lite') === 'true';
+  }
+
   function prefersReducedMotion () {
-    return !!(REDUCED_MOTION_MQ && REDUCED_MOTION_MQ.matches);
+    return isLiteMode() || !!(REDUCED_MOTION_MQ && REDUCED_MOTION_MQ.matches);
   }
 
   const STATUS_VALUES = new Set(['todo', 'doing', 'waiting', 'done']);
@@ -120,7 +124,7 @@
     // Attach WebGL2 Gooey Stretching & Neck-Snapping morph controller to the visible pill anchor
     const anchorEl = statusWrap || trigger;
     let gooey = null;
-    if (window.BilalGlass && typeof window.BilalGlass.attachGooeyTrigger === 'function') {
+    if (!isLiteMode() && window.BilalGlass && typeof window.BilalGlass.attachGooeyTrigger === 'function') {
       gooey = window.BilalGlass.attachGooeyTrigger(anchorEl, {
         opening: 'stretch',
         tempo: 'quick',
@@ -557,21 +561,68 @@
       if (!popover) return;
       popover.classList.add('liquid-bud-popover');
 
-      const obs = new MutationObserver(() => {
-        if (popover.classList.contains('hidden')) {
-          popover.classList.remove('is-closing');
+      let isGuarding = false;
+      let wasHidden = popover.classList.contains('hidden');
+
+      const runGuard = () => {
+        if (isGuarding) return;
+        isGuarding = true;
+        try {
+          guardPopoverViewport(popover, triggerEl);
+        } finally {
+          obs.takeRecords();
+          queueMicrotask(() => {
+            isGuarding = false;
+          });
+        }
+      };
+
+      const runReset = () => {
+        if (isGuarding) return;
+        isGuarding = true;
+        try {
           resetPopoverGuard(popover);
+        } finally {
+          obs.takeRecords();
+          queueMicrotask(() => {
+            isGuarding = false;
+          });
+        }
+      };
+
+      const obs = new MutationObserver(() => {
+        if (isGuarding) return;
+        const isHidden = popover.classList.contains('hidden');
+        if (isHidden) {
+          wasHidden = true;
+          if (popover.classList.contains('is-closing')) {
+            isGuarding = true;
+            try {
+              popover.classList.remove('is-closing');
+            } finally {
+              obs.takeRecords();
+              queueMicrotask(() => {
+                isGuarding = false;
+              });
+            }
+          }
+          runReset();
           if (activeDropdown && popover.contains(activeDropdown.selectEl)) {
             closeActiveDropdown({ immediate: true });
           }
-        } else if (!popover.classList.contains('is-closing')) {
-          guardPopoverViewport(popover, triggerEl);
-          window.requestAnimationFrame(() => guardPopoverViewport(popover, triggerEl));
+        } else if (wasHidden && !popover.classList.contains('is-closing')) {
+          wasHidden = false;
+          runGuard();
+          window.requestAnimationFrame(() => {
+            if (!popover.classList.contains('hidden') && !popover.classList.contains('is-closing')) {
+              runGuard();
+            }
+          });
         }
       });
 
       obs.observe(popover, { attributes: true, attributeFilter: ['class'] });
-      if (!popover.classList.contains('hidden')) guardPopoverViewport(popover, triggerEl);
+      if (!wasHidden) runGuard();
     });
 
     window.addEventListener('resize', () => {

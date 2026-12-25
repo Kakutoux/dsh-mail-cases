@@ -274,7 +274,14 @@ void main() {
     return prog
   }
 
+  function isLite () {
+    return document.documentElement.getAttribute('data-lite') === 'true'
+  }
+
+  let controller = null
+
   function init () {
+    if (controller) return controller
     const canvas = document.createElement('canvas')
     canvas.id = 'liquid-glass-canvas'
     canvas.setAttribute('aria-hidden', 'true')
@@ -352,9 +359,15 @@ void main() {
     let rafId = 0
     let dirty = false
     let settleUntil = 0
+    let enabled = !isLite()
+
+    if (!enabled) {
+      canvas.style.display = 'none'
+      document.documentElement.classList.remove('has-webgl-glass')
+    }
 
     function scheduleRender (settleMs) {
-      if (contextLost) return
+      if (contextLost || !enabled) return
       dirty = true
       if (settleMs && settleMs > 0) {
         const target = performance.now() + settleMs
@@ -362,6 +375,28 @@ void main() {
       }
       if (!rafId) {
         rafId = window.requestAnimationFrame(frame)
+      }
+    }
+
+    function setEnabled (next) {
+      const flag = !!next
+      if (enabled === flag) return
+      enabled = flag
+      if (!enabled) {
+        dirty = false
+        settleUntil = 0
+        if (rafId) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+        canvas.style.display = 'none'
+        document.documentElement.classList.remove('has-webgl-glass')
+      } else {
+        canvas.style.display = 'block'
+        if (!contextLost) {
+          document.documentElement.classList.add('has-webgl-glass')
+          scheduleRender(120)
+        }
       }
     }
 
@@ -430,7 +465,7 @@ void main() {
     }
 
     function render () {
-      if (contextLost) return
+      if (contextLost || !enabled) return
       syncViewport()
       collectPanels()
 
@@ -458,6 +493,7 @@ void main() {
 
     function frame (now) {
       rafId = 0
+      if (!enabled || contextLost) return
       if (dirty || now < settleUntil) {
         dirty = false
         render()
@@ -498,18 +534,21 @@ void main() {
     }, { passive: true, capture: true })
 
     window.addEventListener('pointermove', function (e) {
+      if (!enabled) return
       pointerX = e.clientX
       pointerY = e.clientY
-      scheduleRender(0)
+      if (!rafId) scheduleRender(0)
     }, { passive: true })
 
     window.addEventListener('mc:glass-change', function () {
-      scheduleRender(450)
+      if (!enabled) return
+      scheduleRender(0)
     })
 
     // Observe theme & CSS variable changes on <html>
     const rootObserver = new MutationObserver(function () {
-      scheduleRender(600)
+      if (!enabled) return
+      scheduleRender(120)
     })
     rootObserver.observe(document.documentElement, {
       attributes: true,
@@ -519,16 +558,19 @@ void main() {
     // Observe layout / visibility changes in body (modals, login <-> workbench, pane toggles)
     let mutQueued = false
     const bodyObserver = new MutationObserver(function (mutations) {
-      if (mutQueued) return
+      if (!enabled || mutQueued) return
       for (let i = 0; i < mutations.length; i++) {
-        if (mutations[i].target !== canvas) {
-          mutQueued = true
-          window.requestAnimationFrame(function () {
-            mutQueued = false
-            scheduleRender(1000)
-          })
-          return
+        const t = mutations[i].target
+        if (t === canvas) continue
+        if (t && t.nodeType === 1) {
+          if (t.closest && t.closest('.control-popover, #opacity-popover, #radius-popover')) continue
         }
+        mutQueued = true
+        window.requestAnimationFrame(function () {
+          mutQueued = false
+          scheduleRender(350)
+        })
+        return
       }
     })
     bodyObserver.observe(document.body, {
@@ -557,15 +599,35 @@ void main() {
       scheduleRender(500)
     })
 
-    window.__liquidGlassGL = { scheduleRender: scheduleRender }
+    controller = { scheduleRender: scheduleRender, setEnabled: setEnabled }
+    window.__liquidGlassGL = controller
 
-    // Initial render + 1-second settle for initial splash/workbench transition
-    scheduleRender(1000)
+    // Initial render + short settle for initial splash/workbench transition
+    if (enabled) scheduleRender(600)
+    return controller
+  }
+
+  window.__liquidGlassGL = {
+    scheduleRender: function (ms) {
+      if (controller) controller.scheduleRender(ms)
+    },
+    setEnabled: function (next) {
+      if (next) {
+        if (!controller) init()
+        if (controller) controller.setEnabled(true)
+      } else if (controller) {
+        controller.setEnabled(false)
+      }
+    },
+  }
+
+  function boot () {
+    if (!isLite()) init()
   }
 
   if (document.body) {
-    init()
+    boot()
   } else {
-    document.addEventListener('DOMContentLoaded', init, { once: true })
+    document.addEventListener('DOMContentLoaded', boot, { once: true })
   }
 })()

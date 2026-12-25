@@ -26,6 +26,9 @@
 
   const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
   const THEME_KEY = 'mc_theme';
+  const LITE_KEY = 'mc_lite_mode';
+  const LEFT_COLLAPSED_KEY = 'mc_left_collapsed';
+  const RIGHT_COLLAPSED_KEY = 'mc_right_collapsed';
 
   // ---------- Inline Icons ----------
   const ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2.5 12h2M19.5 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"/></svg>';
@@ -53,6 +56,13 @@
     selectedRecords: [],
     collapsedDates: new Set(),
     summary: null,
+    accountEmail: '',
+    leftCollapsed: false,
+    rightCollapsed: false,
+    aiHistoryByCase: new Map(),
+    aiSending: false,
+    segControls: {},
+    statusSplitCtrl: null,
     pollTimer: null,
     searchTimer: null,
     composerMode: 'create', // 'create' | 'append'
@@ -191,16 +201,94 @@
     document.querySelectorAll('[data-set-theme]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-set-theme') === state.theme);
     });
+    // Force WebGL2 glass engine to re-sample new theme palette immediately
+    if (!state.liteMode && window.BilalGlass && typeof window.BilalGlass.getEngine === 'function') {
+      requestAnimationFrame(() => {
+        try {
+          const eng = window.BilalGlass.getEngine();
+          if (eng && typeof eng.invalidateAll === 'function') eng.invalidateAll();
+        } catch {}
+      });
+    }
   }
 
   function toggleTheme () {
     applyTheme(state.theme === 'dark' ? 'light' : 'dark');
   }
 
+  // ---------- Lightweight / Performance Mode ----------
+  function applyLiteMode (enabled, notify = false) {
+    const isLite = !!enabled;
+    state.liteMode = isLite;
+    const root = document.documentElement;
+    if (isLite) {
+      root.setAttribute('data-lite', 'true');
+      root.classList.remove('has-smooth-corners');
+    } else {
+      root.removeAttribute('data-lite');
+      if (window.__mcSmoothCornersLoaded) {
+        root.classList.add('has-smooth-corners');
+      } else if (window.CSS && 'paintWorklet' in window.CSS) {
+        window.CSS.paintWorklet.addModule('./smooth-corners.js').then(() => {
+          window.__mcSmoothCornersLoaded = true;
+          if (root.getAttribute('data-lite') !== 'true') {
+            root.classList.add('has-smooth-corners');
+          }
+        }).catch(() => {});
+      }
+    }
+
+    try {
+      localStorage.setItem(LITE_KEY, isLite ? '1' : '0');
+    } catch {}
+
+    const titleText = isLite
+      ? '当前：轻量化模式（点击恢复液态玻璃）'
+      : '轻量化模式（关闭 WebGL2 与毛玻璃特效）';
+    ['btn-lite-toggle', 'login-lite-toggle'].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.classList.toggle('is-active', isLite);
+      btn.setAttribute('aria-pressed', String(isLite));
+      btn.setAttribute('title', titleText);
+    });
+    const settingsToggle = $('settings-lite-toggle');
+    if (settingsToggle) settingsToggle.checked = isLite;
+
+    if (window.__liquidGlassGL && typeof window.__liquidGlassGL.setEnabled === 'function') {
+      window.__liquidGlassGL.setEnabled(!isLite);
+    }
+    if (window.BilalGlass && typeof window.BilalGlass.setLite === 'function') {
+      window.BilalGlass.setLite(isLite);
+    }
+    if (!isLite && window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+      requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers());
+    }
+
+    if (notify) {
+      toast(isLite ? '已开启轻量化模式' : '已恢复液态玻璃模式', 'info');
+    }
+  }
+
+  function toggleLiteMode () {
+    applyLiteMode(!state.liteMode, true);
+  }
+
   // ---------- Modals ----------
-  function openModal (id) {
+  function openModal (id, triggerEl) {
     const el = $(id);
-    if (el) el.classList.remove('is-closing', 'hidden');
+    if (!el) return;
+    let trigger = triggerEl || null;
+    if (!trigger) {
+      if (id === 'modal-settings') trigger = $('btn-open-settings');
+      else if (id === 'modal-composer') trigger = state.composerMode === 'append' ? $('btn-detail-more') : $('btn-new-case');
+    }
+    const from = id === 'modal-settings' ? 'bottom' : 'top';
+    if (window.LiquidUI && typeof window.LiquidUI.openGooeyModal === 'function' && trigger) {
+      window.LiquidUI.openGooeyModal(el, trigger, { from });
+    } else {
+      el.classList.remove('is-closing', 'hidden');
+    }
   }
 
   function closeModal (id) {
@@ -216,7 +304,91 @@
     else el.classList.add('hidden');
   }
 
+  function initialsOf (name) {
+    const raw = String(name || '').trim();
+    if (!raw) return '?';
+    const parts = raw.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2 && /^[A-Za-z]/.test(parts[0]) && /^[A-Za-z]/.test(parts[1])) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return raw.slice(0, 2).toUpperCase();
+  }
+
+  function formatBubbleTime (iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function isOutgoingMessage (m) {
+    if (!m) return false;
+    if (m.direction === 'out') return true;
+    const myEmail = String(state.accountEmail || '').trim().toLowerCase();
+    const fromAddr = String(m.fromAddr || '').trim().toLowerCase();
+    return !!(myEmail && fromAddr && fromAddr === myEmail);
+  }
+
+  function applySidebarCollapse () {
+    const root = document.documentElement;
+    const left = $('left-sidebar');
+    const right = $('right-sidebar');
+    const animateFlow = !state.liteMode && document.body.offsetWidth > 0;
+
+    // FLIP snapshot for left/right chat bubbles AND persistent bottom-left footer controls
+    let beforeRects = null;
+    if (animateFlow) {
+      const targets = document.querySelectorAll(
+        '.flow-row.flow-in, .flow-row.flow-out, #sync-status-pill, #btn-run-sync, #btn-open-settings, #btn-logout'
+      );
+      beforeRects = Array.from(targets).map((el) => {
+        const r = el.getBoundingClientRect();
+        return { el, left: r.left, top: r.top };
+      });
+    }
+
+    root.classList.toggle('pref-left-collapsed', !!state.leftCollapsed);
+    root.classList.toggle('pref-right-collapsed', !!state.rightCollapsed);
+    if (left) left.classList.toggle('is-collapsed', !!state.leftCollapsed);
+    if (right) right.classList.toggle('is-collapsed', !!state.rightCollapsed);
+
+    if (beforeRects && beforeRects.length) {
+      requestAnimationFrame(() => {
+        beforeRects.forEach(({ el, left: prevLeft, top: prevTop }) => {
+          const r = el.getBoundingClientRect();
+          if (r.width < 1 || r.height < 1) return;
+          const dx = prevLeft - r.left;
+          const dy = prevTop - r.top;
+          if ((Math.abs(dx) > 1 || Math.abs(dy) > 1) && typeof el.animate === 'function') {
+            el.animate(
+              [
+                { transform: 'translate3d(' + Math.round(dx) + 'px, ' + Math.round(dy) + 'px, 0)' },
+                { transform: 'translate3d(0, 0, 0)' },
+              ],
+              { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+            );
+          }
+        });
+      });
+    }
+
+    if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
+      window.setTimeout(() => window.LiquidUI.syncAllSegmented(), 340);
+    }
+  }
+
   function closeTopModal () {
+    const recPanel = $('record-float-panel');
+    if (recPanel && recPanel.classList.contains('open')) {
+      closeRecordPanel();
+      return true;
+    }
+    const aiPanel = $('ai-assistant-panel');
+    if (aiPanel && aiPanel.classList.contains('open')) {
+      closeAiPanel();
+      return true;
+    }
     const openIds = ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'];
     for (const id of openIds) {
       const el = $(id);
@@ -237,6 +409,133 @@
       return true;
     }
     return false;
+  }
+
+  function openRecordPanel (record = null) {
+    if (!state.selectedId) return;
+    closeAiPanel();
+    const panel = $('record-float-panel');
+    if (!panel) return;
+    const isEdit = !!(record && record.id);
+    $('record-panel-title').textContent = isEdit ? '编辑跟进记录' : '添加跟进记录';
+    $('rec-edit-id').value = isEdit ? String(record.id) : '';
+    $('rec-action').value = isEdit ? (record.action || '') : '';
+    $('rec-detail').value = isEdit ? (record.detail || '') : '';
+    $('rec-next').value = isEdit ? (record.nextStep || '') : '';
+    const initStatus = isEdit ? (record.status || '') : '';
+    $('rec-status').value = initStatus;
+    if (state.statusSplitCtrl) {
+      const opt = state.statusSplitCtrl.setValue(initStatus);
+      $('rec-status-label').textContent = opt ? opt.textContent.trim() : '不改状态';
+    } else {
+      $('rec-status-label').textContent = initStatus ? (STATUS_LABEL[initStatus] || initStatus) : '不改状态';
+    }
+    if (window.LiquidUI && typeof window.LiquidUI.openGooeySurface === 'function') {
+      window.LiquidUI.openGooeySurface(panel, $('btn-open-record-panel'), { from: 'bottom' });
+    } else {
+      panel.classList.add('open');
+    }
+    window.setTimeout(() => $('rec-action').focus(), 60);
+  }
+
+  function closeRecordPanel () {
+    const panel = $('record-float-panel');
+    if (state.statusSplitCtrl) state.statusSplitCtrl.close();
+    if (!panel || !panel.classList.contains('open')) return;
+    if (window.LiquidUI && typeof window.LiquidUI.closeGooeySurface === 'function') {
+      window.LiquidUI.closeGooeySurface(panel, () => panel.classList.remove('open'));
+    } else {
+      panel.classList.remove('open');
+    }
+  }
+
+  function openAiPanel () {
+    if (!state.selectedId) return;
+    closeRecordPanel();
+    const panel = $('ai-assistant-panel');
+    if (!panel) return;
+    const c = state.selectedCase;
+    $('ai-case-context').textContent = c
+      ? '关联：' + (c.customer || '客户') + ' · ' + (c.title || '当前事项')
+      : '关联当前事项上下文';
+    renderAiMessages();
+    if (window.LiquidUI && typeof window.LiquidUI.openGooeySurface === 'function') {
+      window.LiquidUI.openGooeySurface(panel, $('btn-open-ai-panel'), { from: 'bottom' });
+    } else {
+      panel.classList.add('open');
+    }
+    window.setTimeout(() => $('ai-chat-input').focus(), 100);
+  }
+
+  function closeAiPanel () {
+    const panel = $('ai-assistant-panel');
+    if (!panel || !panel.classList.contains('open')) return;
+    if (window.LiquidUI && typeof window.LiquidUI.closeGooeySurface === 'function') {
+      window.LiquidUI.closeGooeySurface(panel, () => panel.classList.remove('open'));
+    } else {
+      panel.classList.remove('open');
+    }
+  }
+
+  function getAiHistory (caseId) {
+    if (!state.aiHistoryByCase.has(caseId)) {
+      state.aiHistoryByCase.set(caseId, []);
+    }
+    return state.aiHistoryByCase.get(caseId);
+  }
+
+  function renderAiMessages () {
+    const el = $('ai-messages');
+    if (!el) return;
+    const history = state.selectedId ? getAiHistory(state.selectedId) : [];
+    if (!history.length && !state.aiSending) {
+      el.innerHTML =
+        '<div class="ai-welcome">' +
+        '<div class="ai-welcome-title">✦ 基于当前事项的专属助手</div>' +
+        '<div class="ai-welcome-desc">已自动关联当前 Case 的往来邮件、AI 摘要、客户需求与内部跟进。可直接提问，或点击下方快捷指令。</div>' +
+        '</div>';
+      return;
+    }
+    let html = history.map((m) =>
+      '<div class="ai-msg ai-msg-' + (m.role === 'user' ? 'user' : 'assistant') + '">' +
+      '<div class="ai-msg-bubble">' + escapeHtml(m.content || '') + '</div>' +
+      '</div>'
+    ).join('');
+    if (state.aiSending) {
+      html += '<div class="ai-msg ai-msg-assistant"><div class="ai-msg-bubble is-thinking">正在思考中…</div></div>';
+    }
+    el.innerHTML = html;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  async function sendAiPrompt (text) {
+    if (!state.selectedId || state.aiSending) return;
+    const prompt = String(text || '').trim();
+    if (!prompt) return;
+    const caseId = state.selectedId;
+    const history = getAiHistory(caseId);
+    history.push({ role: 'user', content: prompt });
+    $('ai-chat-input').value = '';
+    state.aiSending = true;
+    $('ai-chat-send').disabled = true;
+    renderAiMessages();
+    try {
+      const { ok, data } = await api('/mail/chat', {
+        method: 'POST',
+        body: { caseId, messages: history },
+      });
+      if (ok && data && data.ok) {
+        history.push({ role: 'assistant', content: data.reply || '（无回复内容）' });
+      } else {
+        history.push({ role: 'assistant', content: '⚠️ ' + ((data && data.error) || 'AI 请求失败') });
+      }
+    } catch (err) {
+      history.push({ role: 'assistant', content: '⚠️ 网络或服务错误：' + (err.message || err) });
+    } finally {
+      state.aiSending = false;
+      $('ai-chat-send').disabled = false;
+      renderAiMessages();
+    }
   }
 
   // ---------- Auth Views ----------
@@ -263,6 +562,12 @@
     $('app-splash').classList.add('hidden');
     $('login-view').classList.add('hidden');
     $('workbench-view').classList.remove('hidden');
+    if (window.LiquidUI) {
+      requestAnimationFrame(() => {
+        if (typeof window.LiquidUI.syncAllSegmented === 'function') window.LiquidUI.syncAllSegmented();
+        if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') window.LiquidUI.eagerInitGooeyTriggers();
+      });
+    }
     refreshAll(true);
   }
 
@@ -283,14 +588,13 @@
   function renderSummary (summary) {
     if (!summary) return;
     state.summary = summary;
-    const c = summary.counts || {};
-    $('stat-active').textContent = String(c.active ?? 0);
-    $('stat-waiting').textContent = String(c.waiting ?? 0);
-    $('stat-today').textContent = String(c.today ?? 0);
-
+    if (summary.accountEmail || summary.email) {
+      state.accountEmail = summary.accountEmail || summary.email || '';
+    }
     const pill = $('sync-status-pill');
     const textEl = $('sync-text');
     const btnRun = $('btn-run-sync');
+    if (!pill || !textEl) return;
     pill.classList.remove('is-ok', 'is-error', 'is-running');
 
     if (summary.running) {
@@ -298,21 +602,22 @@
       const run = summary.run || {};
       const phase = run.phase || '正在整理…';
       textEl.textContent = run.steps ? phase + ' (' + (run.done || 0) + '/' + run.steps + ')' : phase;
-      btnRun.disabled = true;
+      if (btnRun) btnRun.disabled = true;
       startPolling();
     } else {
-      btnRun.disabled = false;
+      if (btnRun) btnRun.disabled = false;
       stopPolling();
       if (summary.lastError) {
         pill.classList.add('is-error');
-        textEl.textContent = '上次失败：' + summary.lastError;
+        textEl.textContent = '同步失败';
         pill.title = summary.lastError;
       } else if (summary.lastRunAt) {
         pill.classList.add('is-ok');
-        textEl.textContent = formatShortTime(summary.lastRunAt) + (summary.lastResult ? ' · ' + summary.lastResult : ' 已整理');
-        pill.title = textEl.textContent;
+        textEl.textContent = '邮箱已同步';
+        pill.title = '上次整理：' + formatShortTime(summary.lastRunAt) + (summary.lastResult ? ' · ' + summary.lastResult : '');
       } else {
-        textEl.textContent = summary.configured ? '待整理邮件' : '未配置邮箱';
+        textEl.textContent = summary.configured ? '待同步邮件' : '未配置邮箱';
+        pill.title = summary.configured ? '点击立即同步' : '请先在系统设置中配置邮箱';
       }
     }
   }
@@ -386,6 +691,9 @@
   function renderCaseList () {
     const container = $('case-list');
     const visibleCases = filterCasesByScope(state.cases);
+    const countLabel = $('case-count-label');
+    if (countLabel) countLabel.textContent = visibleCases.length + ' 项';
+
     if (!visibleCases.length) {
       const msg = (state.search || state.searchScope !== 'all')
         ? '没有匹配的事项'
@@ -394,63 +702,41 @@
           : state.statusTab === 'done'
             ? '暂无已完成的事项'
             : '当前分类暂无事项';
-      container.innerHTML =
-        '<div class="empty-state empty-state-compact">' +
-        '<p>' + escapeHtml(msg) + '</p>' +
-        '</div>';
+      container.innerHTML = '<div class="sidebar-empty">' + escapeHtml(msg) + '</div>';
       return;
     }
 
-    // Group by primaryDate (pinned stay at top in their own group if any)
-    const groups = new Map();
-    for (const c of visibleCases) {
-      const key = c.pinned ? '置顶事项' : (c.primaryDate || '未标注日期');
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(c);
-    }
+    // Sort pinned items first while keeping relative order
+    const ordered = visibleCases.slice().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
 
-    let html = '';
-    for (const [key, items] of groups.entries()) {
-      const collapsed = state.collapsedDates.has(key);
-      const label = key === '置顶事项' ? '置顶事项' : dateLabel(key);
-      html +=
-        '<div class="date-group' + (collapsed ? ' collapsed' : '') + '" data-group="' + escapeHtml(key) + '">' +
-        '<button type="button" class="date-group-head" data-toggle-group="' + escapeHtml(key) + '">' +
-        '<span class="date-group-left">' + ICON_CHEVRON + '<span>' + escapeHtml(label) + '</span></span>' +
-        '<span class="count-pill tabular">' + items.length + '</span>' +
-        '</button>' +
-        '<div class="date-group-items">';
+    container.innerHTML = ordered.map((c) => {
+      const isActive = Number(c.id) === Number(state.selectedId);
+      const st = c.status || 'todo';
+      const customer = c.customer || c.fromAddrs || '未知客户';
+      const title = (c.title || '（无标题）').trim();
+      const companyOrSub = c.fromAddrs || (SOURCE_LABEL[c.source] || '其他');
+      const init = initialsOf(customer);
 
-      for (const c of items) {
-        const isActive = Number(c.id) === Number(state.selectedId);
-        const src = c.source || 'email';
-        const srcLabel = SOURCE_LABEL[src] || '其他';
-        const msgCount = Number(c.msgCount || c.messageCount || 0);
-        const shortTitle = (c.title || '（无标题）').trim();
-        html +=
-          '<article class="case-item' + (isActive ? ' active' : '') + '" data-case-id="' + c.id + '" tabindex="0" role="button" aria-pressed="' + String(isActive) + '">' +
-          '<div class="case-item-top">' +
-          '<div class="case-item-badges">' +
-          '<span class="status-dot ' + escapeHtml(c.status || 'todo') + '" title="' + escapeHtml(STATUS_LABEL[c.status] || c.status) + '"></span>' +
-          '<span class="source-badge ' + escapeHtml(src) + '">' + escapeHtml(srcLabel) + '</span>' +
-          '</div>' +
-          '<button type="button" class="pin-btn' + (c.pinned ? ' pinned' : '') + '" data-pin-id="' + c.id + '" data-pinned="' + (c.pinned ? '1' : '0') + '" title="' + (c.pinned ? '取消置顶' : '置顶') + '">' +
-          ICON_PIN +
-          '</button>' +
-          '</div>' +
-          '<div class="case-item-title">' + escapeHtml(shortTitle) + '</div>' +
-          '<div class="case-item-bottom">' +
-          '<span class="case-customer">' + escapeHtml(c.customer || c.fromAddrs || '未知客户') + '</span>' +
-          '<span class="case-meta-right">' +
-          (Number(c.pendingCount) > 0 ? '<span class="pending-dot" title="有 ' + c.pendingCount + ' 封待整理"></span>' : '') +
-          '<span class="count-pill tabular">' + msgCount + '</span>' +
-          '</span>' +
-          '</div>' +
-          '</article>';
-      }
-      html += '</div></div>';
-    }
-    container.innerHTML = html;
+      return (
+        '<article class="case-card' + (isActive ? ' active' : '') + '" data-case-id="' + c.id + '" tabindex="0" role="button" aria-pressed="' + String(isActive) + '" title="' + escapeHtml(customer + ' · ' + title) + '">' +
+        '<div class="case-avatar-wrap">' +
+        '<span class="case-avatar">' + escapeHtml(init) + '</span>' +
+        '<span class="case-status-dot dot-' + escapeHtml(st) + '" title="' + escapeHtml(STATUS_LABEL[st] || st) + '"></span>' +
+        '</div>' +
+        '<div class="case-card-body">' +
+        '<div class="case-card-top">' +
+        '<span class="case-card-name">' + escapeHtml(customer) + '</span>' +
+        '<button type="button" class="pin-btn' + (c.pinned ? ' pinned' : '') + '" data-pin-id="' + c.id + '" data-pinned="' + (c.pinned ? '1' : '0') + '" title="' + (c.pinned ? '取消置顶' : '置顶') + '">' + ICON_PIN + '</button>' +
+        '</div>' +
+        '<div class="case-card-title">' + escapeHtml(title) + '</div>' +
+        '<div class="case-card-sub">' +
+        '<span class="case-card-company">' + escapeHtml(companyOrSub) + '</span>' +
+        (Number(c.pendingCount) > 0 ? '<span class="pending-dot" title="有 ' + c.pendingCount + ' 封待整理"></span>' : '') +
+        '</div>' +
+        '</div>' +
+        '</article>'
+      );
+    }).join('');
   }
 
   // ---------- Case Detail ----------
@@ -493,6 +779,8 @@
     if (!c) {
       if ($('detail-empty')) $('detail-empty').classList.remove('hidden');
       if ($('detail-content')) $('detail-content').classList.add('hidden');
+      closeRecordPanel();
+      closeAiPanel();
       return;
     }
     if ($('detail-empty')) $('detail-empty').classList.add('hidden');
@@ -505,14 +793,14 @@
       srcBadge.textContent = SOURCE_LABEL[src] || '其他';
     }
 
+    // Read-only status pill (dot + label)
     const st = c.status || 'todo';
     const stPill = $('detail-status-pill');
     if (stPill) {
-      stPill.className = 'status-pill status-' + st;
-      stPill.textContent = STATUS_LABEL[st] || st;
+      stPill.className = 'header-status-pill status-' + st;
+      stPill.innerHTML = '<span class="dot dot-' + escapeHtml(st) + '"></span><span class="status-text">' + escapeHtml(STATUS_LABEL[st] || st) + '</span>';
     }
 
-    if ($('detail-date-tag')) $('detail-date-tag').textContent = c.primaryDate || '';
     const pendingCount = state.selectedMessages.filter((m) => m.analysisState !== 'done').length;
     const pendingEl = $('detail-pending-badge');
     if (pendingEl) {
@@ -526,27 +814,22 @@
 
     if ($('detail-title')) $('detail-title').textContent = c.title || '（无标题）';
     if ($('detail-customer')) $('detail-customer').textContent = c.customer || '未知客户';
-    if ($('detail-email')) $('detail-email').textContent = c.fromAddrs ? '<' + c.fromAddrs + '>' : '';
-
-    const avatarEl = $('detail-customer-avatar');
-    if (avatarEl) {
-      const raw = String(c.customer || c.fromAddrs || '?').trim();
-      avatarEl.textContent = (raw.charAt(0) || '?').toUpperCase();
+    const emailBtn = $('detail-email');
+    if (emailBtn) {
+      if (c.fromAddrs) {
+        emailBtn.textContent = c.fromAddrs;
+        emailBtn.setAttribute('data-copy-email', c.fromAddrs);
+        emailBtn.classList.remove('hidden');
+      } else {
+        emailBtn.textContent = '';
+        emailBtn.removeAttribute('data-copy-email');
+        emailBtn.classList.add('hidden');
+      }
     }
 
-    // Header complete button & more dropdown menu
+    // More dropdown menu (preserves append, complete/reopen, restore, soft/hard delete)
     const isDeleted = !!c.deletedAt;
     const isDone = !!c.archivedAt || c.status === 'done';
-    const btnComplete = $('btn-header-complete');
-    if (btnComplete) {
-      const action = isDeleted ? 'restore' : (isDone ? 'reopen' : 'complete');
-      const label = isDeleted ? '恢复事项' : (isDone ? '重新打开' : '标记完成');
-      btnComplete.setAttribute('data-case-action', action);
-      const labelSpan = btnComplete.querySelector('span');
-      if (labelSpan) labelSpan.textContent = label;
-      else btnComplete.textContent = label;
-    }
-
     const moreMenu = $('detail-more-menu');
     if (moreMenu) {
       if (isDeleted) {
@@ -555,6 +838,7 @@
           '<button type="button" class="dropdown-item danger" data-case-action="hard-delete">彻底删除</button>';
       } else {
         moreMenu.innerHTML =
+          '<button type="button" class="dropdown-item" data-case-action="append">追加消息 / 截图</button>' +
           '<button type="button" class="dropdown-item" data-case-action="' + (isDone ? 'reopen' : 'complete') + '">' +
           (isDone ? '重新打开' : '标记完成') + '</button>' +
           '<div class="dropdown-divider"></div>' +
@@ -562,112 +846,102 @@
       }
     }
 
-    // Summary
-    const summaryEl = $('detail-summary');
-    if (summaryEl) {
-      summaryEl.textContent = c.summary || (pendingCount > 0 ? '尚未完成 AI 整理，点击右上角「重新整理」生成摘要与需求。' : '暂无摘要内容。');
+    // Dock meta text
+    const dockMeta = $('dock-meta-text');
+    if (dockMeta) {
+      const msgCount = state.selectedMessages.length;
+      const lastIso = c.lastActivityAt || (state.selectedMessages.length ? state.selectedMessages[state.selectedMessages.length - 1].receivedAt : '');
+      dockMeta.textContent = msgCount + ' 条往来' + (lastIso ? ' · 最近更新 ' + formatBubbleTime(lastIso) : '');
     }
 
-    // Asks
-    const asks = Array.isArray(c.asks) ? c.asks : [];
-    if ($('asks-count')) $('asks-count').textContent = String(asks.length);
-    const asksEl = $('detail-asks');
-    if (asksEl) {
-      if (!asks.length) {
-        asksEl.innerHTML = '<li class="hint-text">暂无提取到的客户需求</li>';
-      } else {
-        asksEl.innerHTML = asks.map((a) => {
-          const isCust = a.owner === 'customer';
-          return (
-            '<li class="ask-item">' +
-            '<span class="ask-marker" aria-hidden="true"></span>' +
-            '<div class="ask-text">' + escapeHtml(a.text || '') + '</div>' +
-            '<div class="ask-meta">' +
-            '<span class="owner-pill ' + (isCust ? 'customer' : 'us') + '">' + (isCust ? '等待客户' : '我方处理') + '</span>' +
-            (a.deadline ? '<span class="deadline-tag">截止 ' + escapeHtml(a.deadline) + '</span>' : '') +
-            '</div>' +
-            '</li>'
-          );
-        }).join('');
-      }
-    }
-
-    // Suggestions
-    const sugs = Array.isArray(c.suggestions) ? c.suggestions : [];
-    if ($('suggestions-count')) $('suggestions-count').textContent = String(sugs.length);
-    const sugsEl = $('detail-suggestions');
-    if (sugsEl) {
-      if (!sugs.length) {
-        sugsEl.innerHTML = '<li class="hint-text">暂无处理建议</li>';
-      } else {
-        sugsEl.innerHTML = sugs.map((s) =>
-          '<li class="suggestion-item">' +
-          '<span class="suggestion-marker" aria-hidden="true"></span>' +
-          '<div class="suggestion-body">' +
-          '<div class="suggestion-text">' + escapeHtml(s.text || '') + '</div>' +
-          (s.why ? '<div class="suggestion-why">' + escapeHtml(s.why) + '</div>' : '') +
-          '</div>' +
-          '</li>'
-        ).join('');
-      }
-    }
-
-    // Sub-tab counts
-    if ($('tab-emails-count')) $('tab-emails-count').textContent = String(state.selectedMessages.length);
-    if ($('tab-asks-count')) $('tab-asks-count').textContent = String(asks.length + sugs.length);
+    // Sync AI assistant context subtitle if open
+    const aiSub = $('ai-case-context');
+    if (aiSub) aiSub.textContent = '关联：' + (c.customer || '客户') + ' · ' + (c.title || '当前事项');
 
     renderMessages();
-    setDetailTab(state.detailTab);
+    if (state.segControls.lang) state.segControls.lang.sync(state.viewMode, { instant: true });
+    if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+      requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers());
+    }
+    if ($('ai-assistant-panel') && $('ai-assistant-panel').classList.contains('open')) {
+      renderAiMessages();
+    }
   }
 
   function renderMessages () {
     const msgs = state.selectedMessages;
-    if ($('detail-msg-count')) $('detail-msg-count').textContent = String(msgs.length);
+    const recs = state.selectedRecords;
     const canSplit = msgs.length > 1;
     const mode = state.viewMode;
-
-    document.querySelectorAll('#view-mode-tabs .seg-tab').forEach((tab) => {
-      tab.classList.toggle('active', tab.getAttribute('data-mode') === mode);
-    });
 
     const listEl = $('messages-list');
     if (!listEl) return;
 
-    if (!msgs.length) {
-      listEl.innerHTML = '<div class="msg-card hint-text">暂无消息内容</div>';
+    // Merge messages + internal records chronologically (oldest -> newest)
+    const items = [];
+    msgs.forEach((m) => items.push({ type: 'msg', time: new Date(m.receivedAt || 0).getTime() || 0, data: m }));
+    recs.forEach((r) => items.push({ type: 'rec', time: new Date(r.at || 0).getTime() || 0, data: r }));
+    items.sort((a, b) => a.time - b.time);
+
+    if (!items.length) {
+      listEl.innerHTML = '<div class="stream-empty-pill">暂无往来消息或跟进记录</div>';
       return;
     }
 
-    listEl.innerHTML = msgs.map((m) => {
-      const mSrc = m.source || 'email';
-      const title = (mode === 'zh' && m.subjectZh) ? m.subjectZh : (m.subjectZh || m.subject || '（无主题）');
+    const custName = state.selectedCase ? (state.selectedCase.customer || '客户') : '客户';
+    const custInitial = initialsOf(custName);
+
+    listEl.innerHTML = items.map((item) => {
+      if (item.type === 'rec') {
+        const r = item.data;
+        const kindLabel = r.kind === 'status' ? '状态变更' : '内部跟进';
+        return (
+          '<div class="flow-row flow-center">' +
+          '<div class="lg-log-card">' +
+          '<div class="log-card-head">' +
+          '<div class="log-card-meta">' +
+          '<span class="log-badge">' + escapeHtml(kindLabel) + '</span>' +
+          '<span class="log-time tabular">' + escapeHtml(formatBubbleTime(r.at)) + '</span>' +
+          '</div>' +
+          '<div class="log-card-actions">' +
+          (r.kind !== 'status' ? '<button type="button" class="log-action-btn" data-edit-record="' + r.id + '">编辑</button>' : '') +
+          '<button type="button" class="log-action-btn danger" data-del-record="' + r.id + '" title="删除此记录">×</button>' +
+          '</div>' +
+          '</div>' +
+          '<div class="log-action-text">' + escapeHtml(r.action || '') + '</div>' +
+          (r.detail ? '<div class="log-detail-text">' + escapeHtml(r.detail) + '</div>' : '') +
+          (r.nextStep ? '<div class="log-next-text">→ 下一步：' + escapeHtml(r.nextStep) + '</div>' : '') +
+          '</div>' +
+          '</div>'
+        );
+      }
+
+      const m = item.data;
+      const out = isOutgoingMessage(m);
       const hasZh = !!(m.bodyZh && m.bodyZh.trim());
       const hasOrig = !!(m.bodyText && m.bodyText.trim());
 
       let bodyHtml = '';
-      if (mode === 'bilingual' && hasZh && hasOrig) {
+      if (out) {
+        // Outgoing replies: original text only (no Chinese translation)
+        bodyHtml = '<p class="bubble-text">' + escapeHtml(hasOrig ? m.bodyText : (m.bodyZh || '（无正文）')) + '</p>';
+      } else if (mode === 'bilingual' && hasOrig && hasZh) {
+        // Top-bottom stacked translation: original on top + 1px divider + Chinese below
         bodyHtml =
-          '<div class="msg-body-grid bilingual">' +
-          '<div class="msg-pane"><div class="msg-pane-label">中文译文</div><p class="msg-text">' + escapeHtml(m.bodyZh) + '</p></div>' +
-          '<div class="msg-pane"><div class="msg-pane-label">原文</div><p class="msg-text">' + escapeHtml(m.bodyText) + '</p></div>' +
-          '</div>';
+          '<p class="bubble-text">' + escapeHtml(m.bodyText) + '</p>' +
+          '<div class="bubble-divider"></div>' +
+          '<p class="bubble-text bubble-text-zh">' + escapeHtml(m.bodyZh) + '</p>';
       } else if (mode === 'zh' && hasZh) {
-        bodyHtml =
-          '<div class="msg-body-grid">' +
-          '<div class="msg-pane"><div class="msg-pane-label">中文译文</div><p class="msg-text">' + escapeHtml(m.bodyZh) + '</p></div>' +
-          '</div>';
+        bodyHtml = '<p class="bubble-text">' + escapeHtml(m.bodyZh) + '</p>';
       } else {
-        bodyHtml =
-          '<div class="msg-body-grid">' +
-          '<div class="msg-pane"><div class="msg-pane-label">' + (hasOrig ? '原文' : '中文') + '</div><p class="msg-text">' + escapeHtml(hasOrig ? m.bodyText : (m.bodyZh || '（无正文）')) + '</p></div>' +
-          '</div>';
+        bodyHtml = '<p class="bubble-text">' + escapeHtml(hasOrig ? m.bodyText : (m.bodyZh || '（无正文）')) + '</p>';
       }
 
       const storedAtts = Array.isArray(m.attachments) ? m.attachments : [];
       const mailNames = Array.isArray(m.attachNames) ? m.attachNames : [];
       let attHtml = '';
       if (storedAtts.length) {
-        attHtml = '<div class="attach-row">' + storedAtts.map((a) => {
+        attHtml = '<div class="bubble-att-row">' + storedAtts.map((a) => {
           const url = '/mail/file?id=' + encodeURIComponent(a.id);
           if (isImageMime(a.mime, a.name)) {
             return '<button type="button" class="attach-chip" data-preview-url="' + escapeHtml(url) + '" data-preview-name="' + escapeHtml(a.name || '图片') + '">' +
@@ -677,40 +951,45 @@
             ICON_CLIP + '<span>' + escapeHtml(a.name || '附件') + '</span></a>';
         }).join('') + '</div>';
       } else if (mailNames.length) {
-        attHtml = '<div class="attach-row">' + mailNames.map((n) =>
+        attHtml = '<div class="bubble-att-row">' + mailNames.map((n) =>
           '<span class="attach-chip attach-chip-static">' + ICON_CLIP + '<span>' + escapeHtml(n) + '</span></span>'
         ).join('') + '</div>';
       }
 
       const warnHtml = m.analysisState === 'failed'
-        ? '<div class="msg-analysis-warn">AI 整理失败：' + escapeHtml(m.analysisError || '未知错误') + '</div>'
-        : (m.analysisState === 'pending' ? '<div class="msg-analysis-warn">此消息尚未进行 AI 整理</div>' : '');
+        ? '<div class="bubble-warn">AI 整理失败：' + escapeHtml(m.analysisError || '未知错误') + '</div>'
+        : '';
 
+      const actionsHtml =
+        '<div class="bubble-hover-actions">' +
+        (canSplit ? '<button type="button" class="bubble-mini-btn" data-split-msg="' + m.id + '" title="拆出为独立 Case">拆出</button>' : '') +
+        '<button type="button" class="bubble-mini-btn danger" data-delete-msg="' + m.id + '" title="删除此消息">删除</button>' +
+        '</div>';
+
+      const timePill = '<span class="lg-time-pill tabular">' + escapeHtml(formatBubbleTime(m.receivedAt)) + '</span>';
+
+      if (out) {
+        return (
+          '<div class="flow-row flow-out">' +
+          '<div class="bubble-side">' + actionsHtml + timePill + '</div>' +
+          '<article class="lg-bubble-out">' + bodyHtml + attHtml + warnHtml + '</article>' +
+          '<span class="flow-avatar flow-avatar-me" title="我方回复">我</span>' +
+          '</div>'
+        );
+      }
+
+      const msgInit = initialsOf(m.fromName || m.fromAddr || custInitial);
       return (
-        '<article class="msg-card">' +
-        '<div class="msg-head">' +
-        '<div class="msg-head-left">' +
-        '<div class="msg-subject">' + escapeHtml(title) + '</div>' +
-        '<div class="msg-meta">' +
-        '<span class="source-badge ' + escapeHtml(mSrc) + '">' + escapeHtml(SOURCE_LABEL[mSrc] || '其他') + '</span>' +
-        '<span>' + escapeHtml([m.fromName, m.fromAddr].filter(Boolean).join(' ') || '客户') + '</span>' +
-        '<span class="tabular">' + escapeHtml(formatTime(m.receivedAt)) + '</span>' +
-        '</div>' +
-        '</div>' +
-        '<div class="msg-actions">' +
-        (canSplit ? '<button type="button" class="msg-action-btn" data-split-msg="' + m.id + '">拆出为独立 Case</button>' : '') +
-        '<button type="button" class="msg-action-btn danger" data-delete-msg="' + m.id + '">删除</button>' +
-        '</div>' +
-        '</div>' +
-        warnHtml +
-        bodyHtml +
-        attHtml +
-        '</article>'
+        '<div class="flow-row flow-in">' +
+        '<span class="flow-avatar" title="' + escapeHtml([m.fromName, m.fromAddr].filter(Boolean).join(' ')) + '">' + escapeHtml(msgInit) + '</span>' +
+        '<article class="lg-bubble-in">' + warnHtml + bodyHtml + attHtml + '</article>' +
+        '<div class="bubble-side">' + actionsHtml + timePill + '</div>' +
+        '</div>'
       );
     }).join('');
   }
 
-  // ---------- Right Pane ----------
+  // ---------- Right Sidebar (Pure Read-Only Intelligence Reference) ----------
   function renderRightPane () {
     const c = state.selectedCase;
     if (!c) {
@@ -721,70 +1000,41 @@
     if ($('right-empty')) $('right-empty').classList.add('hidden');
     if ($('right-content')) $('right-content').classList.remove('hidden');
 
-    const isDeleted = !!c.deletedAt;
-    const isDone = !!c.archivedAt || c.status === 'done';
-    const st = c.status || 'todo';
-
-    // Attio Key-Value properties
-    const propSelect = $('prop-status-select');
-    if (propSelect) {
-      propSelect.value = st;
-      propSelect.disabled = isDeleted;
-    }
-    const propDot = $('prop-status-dot');
-    if (propDot) {
-      propDot.className = 'dot dot-' + st;
-    }
-    if ($('prop-source-val')) $('prop-source-val').textContent = SOURCE_LABEL[c.source] || '其他';
-    if ($('prop-date-val')) $('prop-date-val').textContent = c.primaryDate || '—';
-    if ($('prop-msg-count')) $('prop-msg-count').textContent = state.selectedMessages.length + ' 条';
-
-    // Legacy fallback (guarded)
-    if ($('state-buttons')) {
-      document.querySelectorAll('#state-buttons .state-btn').forEach((btn) => {
-        btn.classList.toggle('active', btn.getAttribute('data-state') === st);
-        btn.disabled = isDeleted;
-      });
+    const pendingCount = state.selectedMessages.filter((m) => m.analysisState !== 'done').length;
+    const summaryEl = $('detail-summary');
+    if (summaryEl) {
+      summaryEl.textContent = c.summary || (pendingCount > 0 ? '尚未完成 AI 整理，点击「重新提炼」生成摘要与需求。' : '暂无摘要内容。');
     }
 
-    const quick = $('quick-state-actions');
-    if (quick) {
-      if (isDeleted) {
-        quick.innerHTML =
-          '<button type="button" class="btn btn-glass btn-xs" data-case-action="restore">恢复事项</button>' +
-          '<button type="button" class="btn btn-danger btn-xs" data-case-action="hard-delete">彻底删除</button>';
+    // Pure read-only asks reference cards (no checkboxes, no deadlines, no owner tags)
+    const asks = Array.isArray(c.asks) ? c.asks : [];
+    const asksEl = $('detail-asks');
+    if (asksEl) {
+      if (!asks.length) {
+        asksEl.innerHTML = '<li class="intel-empty">暂无提取到的客户需求</li>';
       } else {
-        quick.innerHTML =
-          '<button type="button" class="btn btn-glass btn-xs" data-case-action="' + (isDone ? 'reopen' : 'complete') + '">' +
-          (isDone ? '重新打开' : '标记完成') + '</button>' +
-          '<button type="button" class="btn btn-danger btn-xs" data-case-action="soft-delete">移入回收站</button>';
+        asksEl.innerHTML = asks.map((a) =>
+          '<li class="intel-ask-card">' +
+          '<span class="intel-dot" aria-hidden="true"></span>' +
+          '<span class="intel-card-text">' + escapeHtml(typeof a === 'string' ? a : (a.text || '')) + '</span>' +
+          '</li>'
+        ).join('');
       }
     }
 
-    const records = state.selectedRecords;
-    if ($('records-count')) $('records-count').textContent = String(records.length);
-    const tl = $('records-timeline');
-    if (tl) {
-      if (!records.length) {
-        tl.innerHTML = '<div class="hint-text" style="padding:8px 2px;">暂无处理记录</div>';
+    // Pure read-only numbered suggestion cards
+    const sugs = Array.isArray(c.suggestions) ? c.suggestions : [];
+    const sugsEl = $('detail-suggestions');
+    if (sugsEl) {
+      if (!sugs.length) {
+        sugsEl.innerHTML = '<li class="intel-empty">暂无处理建议</li>';
       } else {
-        tl.innerHTML = records.map((r) => {
-          const k = r.kind || 'manual';
-          return (
-            '<div class="timeline-item kind-' + escapeHtml(k) + '">' +
-            '<div class="tl-top">' +
-            '<div class="tl-badges">' +
-            '<span class="kind-badge ' + escapeHtml(k) + '">' + escapeHtml(KIND_LABEL[k] || '记录') + '</span>' +
-            '<span class="tl-time">' + escapeHtml(formatShortTime(r.at)) + '</span>' +
-            '</div>' +
-            '<button type="button" class="tl-del" data-del-record="' + r.id + '" title="删除此记录">×</button>' +
-            '</div>' +
-            '<div class="tl-action">' + escapeHtml(r.action || '') + '</div>' +
-            (r.detail ? '<div class="tl-detail">' + escapeHtml(r.detail) + '</div>' : '') +
-            (r.nextStep ? '<div class="tl-next">下一步：' + escapeHtml(r.nextStep) + '</div>' : '') +
-            '</div>'
-          );
-        }).join('');
+        sugsEl.innerHTML = sugs.map((s, idx) =>
+          '<li class="intel-sug-card">' +
+          '<span class="intel-num tabular">' + (idx + 1) + '</span>' +
+          '<span class="intel-card-text">' + escapeHtml(typeof s === 'string' ? s : (s.text || '')) + '</span>' +
+          '</li>'
+        ).join('');
       }
     }
   }
@@ -804,7 +1054,7 @@
   }
 
   // ---------- Composer (Create / Append) ----------
-  function openComposer (mode) {
+  function openComposer (mode, triggerEl) {
     state.composerMode = mode;
     state.composerFiles = [];
     state.composerSource = 'wechat';
@@ -819,7 +1069,7 @@
     document.querySelectorAll('#composer-source-pills .pill-choice').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-source') === state.composerSource);
     });
-    openModal('modal-composer');
+    openModal('modal-composer', triggerEl);
   }
 
   function addFilesToComposer (fileList) {
@@ -902,6 +1152,16 @@
       btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-set-theme')));
     });
 
+    // Lightweight mode toggles
+    const btnLite = $('btn-lite-toggle');
+    if (btnLite) btnLite.addEventListener('click', toggleLiteMode);
+    const loginLite = $('login-lite-toggle');
+    if (loginLite) loginLite.addEventListener('click', toggleLiteMode);
+    const settingsLite = $('settings-lite-toggle');
+    if (settingsLite) {
+      settingsLite.addEventListener('change', () => applyLiteMode(settingsLite.checked, true));
+    }
+
     // Eye toggle
     $('login-eye-toggle').addEventListener('click', () => {
       const input = $('login-password');
@@ -966,10 +1226,10 @@
       });
     });
 
-    // Run sync
-    $('btn-run-sync').addEventListener('click', async () => {
+    // Run sync (button or footer sync pill)
+    const triggerRunSync = async () => {
       const btn = $('btn-run-sync');
-      btn.disabled = true;
+      if (btn) btn.disabled = true;
       try {
         toast('正在连接邮箱并整理…', 'info');
         const { ok, data } = await api('/mail/run', { method: 'POST', body: {} });
@@ -983,20 +1243,59 @@
       } catch (err) {
         toast(err.message || '整理请求失败', 'error');
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
-    });
+    };
+    if ($('btn-run-sync')) $('btn-run-sync').addEventListener('click', triggerRunSync);
+    if ($('sync-status-pill')) $('sync-status-pill').addEventListener('click', triggerRunSync);
+
+    // Collapsible Left / Right Sidebars
+    if ($('btn-toggle-left')) {
+      $('btn-toggle-left').addEventListener('click', () => {
+        state.leftCollapsed = !state.leftCollapsed;
+        try { localStorage.setItem(LEFT_COLLAPSED_KEY, state.leftCollapsed ? '1' : '0'); } catch {}
+        applySidebarCollapse();
+      });
+    }
+    if ($('btn-toggle-right')) {
+      $('btn-toggle-right').addEventListener('click', () => {
+        state.rightCollapsed = !state.rightCollapsed;
+        try { localStorage.setItem(RIGHT_COLLAPSED_KEY, state.rightCollapsed ? '1' : '0'); } catch {}
+        applySidebarCollapse();
+      });
+    }
+
+    // Click-to-copy customer email in floating header
+    if ($('detail-email')) {
+      $('detail-email').addEventListener('click', async () => {
+        const email = $('detail-email').getAttribute('data-copy-email');
+        if (!email) return;
+        try {
+          await navigator.clipboard.writeText(email);
+          toast('已复制邮箱：' + email, 'ok', 2000);
+        } catch {
+          toast(email, 'info', 2500);
+        }
+      });
+    }
 
     // New Case & Settings
-    $('btn-new-case').addEventListener('click', () => openComposer('create'));
-    $('btn-append-msg').addEventListener('click', () => {
-      if (!state.selectedId) return;
-      openComposer('append');
-    });
-    $('btn-open-settings').addEventListener('click', () => {
-      loadSettings();
-      openModal('modal-settings');
-    });
+    if ($('btn-new-case')) $('btn-new-case').addEventListener('click', () => openComposer('create', $('btn-new-case')));
+    if ($('btn-append-msg')) {
+      $('btn-append-msg').addEventListener('click', () => {
+        if (!state.selectedId) return;
+        openComposer('append');
+      });
+    }
+    if ($('btn-open-settings')) {
+      $('btn-open-settings').addEventListener('click', () => {
+        loadSettings();
+        openModal('modal-settings', $('btn-open-settings'));
+        if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
+          requestAnimationFrame(() => window.LiquidUI.syncAllSegmented());
+        }
+      });
+    }
 
     // Close modals
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -1006,7 +1305,7 @@
       bd.addEventListener('click', (e) => {
         if (e.target === bd) {
           if (bd.id === 'modal-confirm') closeConfirm(false);
-          else bd.classList.add('hidden');
+          else closeModal(bd.id);
         }
       });
     });
@@ -1050,8 +1349,13 @@
     $('btn-filter-toggle').addEventListener('click', (e) => {
       e.stopPropagation();
       const pop = $('filter-popover');
-      if (pop.classList.contains('hidden')) pop.classList.remove('is-closing', 'hidden');
-      else hidePopoverSmooth(pop);
+      if (window.LiquidUI && typeof window.LiquidUI.toggleGooeyPopover === 'function') {
+        window.LiquidUI.toggleGooeyPopover(pop, $('btn-filter-toggle'), { from: 'top' });
+      } else if (pop.classList.contains('hidden')) {
+        pop.classList.remove('is-closing', 'hidden');
+      } else {
+        hidePopoverSmooth(pop);
+      }
     });
     document.addEventListener('click', (e) => {
       const pop = $('filter-popover');
@@ -1085,9 +1389,84 @@
       loadCases();
     });
 
-    // Status segmented tabs
-    document.querySelectorAll('.pane-left .seg-tab').forEach((tab) => {
-      tab.addEventListener('click', () => setStatusTab(tab.getAttribute('data-status')));
+    // Draggable Segmented Controls (Status, Language, Settings)
+    if (window.LiquidUI && typeof window.LiquidUI.initDraggableSegmentedControl === 'function') {
+      const statusTrack = $('status-seg-track');
+      if (statusTrack) {
+        state.segControls.status = window.LiquidUI.initDraggableSegmentedControl(statusTrack, (val) => {
+          setStatusTab(val);
+        });
+      }
+      const langTrack = $('lang-seg-track');
+      if (langTrack) {
+        state.segControls.lang = window.LiquidUI.initDraggableSegmentedControl(langTrack, (val) => {
+          state.viewMode = val;
+          renderMessages();
+        });
+      }
+      const settingsTrack = $('settings-tabs');
+      if (settingsTrack) {
+        state.segControls.settings = window.LiquidUI.initDraggableSegmentedControl(settingsTrack, (val) => {
+          document.querySelectorAll('.stab-panel').forEach((p) => {
+            p.classList.toggle('hidden', p.getAttribute('data-panel') !== val);
+          });
+        });
+      }
+    }
+
+    // Trash toggle button
+    if ($('btn-trash-tab')) {
+      $('btn-trash-tab').addEventListener('click', () => {
+        if (state.statusTab === 'deleted') setStatusTab('active');
+        else setStatusTab('deleted');
+      });
+    }
+
+    // Vertical Draggable Liquid Split Dropdown (Record Status)
+    if (window.LiquidUI && typeof window.LiquidUI.initLiquidSplitDropdown === 'function') {
+      const splitTrigger = $('btn-rec-status-split');
+      const splitMenu = $('rec-status-menu');
+      if (splitTrigger && splitMenu) {
+        state.statusSplitCtrl = window.LiquidUI.initLiquidSplitDropdown(splitTrigger, splitMenu, (val, optEl) => {
+          $('rec-status').value = val || '';
+          $('rec-status-label').textContent = optEl ? optEl.textContent.trim() : '不改状态';
+        });
+      }
+    }
+
+    // Dock buttons -> Split & Morph Overlays
+    if ($('btn-open-record-panel')) {
+      $('btn-open-record-panel').addEventListener('click', () => {
+        const panel = $('record-float-panel');
+        if (panel && panel.classList.contains('open') && !$('rec-edit-id').value) closeRecordPanel();
+        else openRecordPanel(null);
+      });
+    }
+    if ($('btn-close-record-panel')) {
+      $('btn-close-record-panel').addEventListener('click', closeRecordPanel);
+    }
+    if ($('btn-open-ai-panel')) {
+      $('btn-open-ai-panel').addEventListener('click', () => {
+        const panel = $('ai-assistant-panel');
+        if (panel && panel.classList.contains('open')) closeAiPanel();
+        else openAiPanel();
+      });
+    }
+    if ($('btn-ai-close')) $('btn-ai-close').addEventListener('click', closeAiPanel);
+    if ($('btn-ai-clear')) {
+      $('btn-ai-clear').addEventListener('click', () => {
+        if (state.selectedId) state.aiHistoryByCase.set(state.selectedId, []);
+        renderAiMessages();
+      });
+    }
+    if ($('ai-chat-form')) {
+      $('ai-chat-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        sendAiPrompt($('ai-chat-input').value);
+      });
+    }
+    document.querySelectorAll('.ai-chip').forEach((chip) => {
+      chip.addEventListener('click', () => sendAiPrompt(chip.getAttribute('data-prompt')));
     });
 
     // Case list delegation
@@ -1121,13 +1500,15 @@
       }
     });
 
-    // View mode switch
-    $('view-mode-tabs').addEventListener('click', (e) => {
-      const tab = e.target.closest('[data-mode]');
-      if (!tab) return;
-      state.viewMode = tab.getAttribute('data-mode');
-      renderMessages();
-    });
+    // View mode switch (guarded for legacy markup)
+    if ($('view-mode-tabs')) {
+      $('view-mode-tabs').addEventListener('click', (e) => {
+        const tab = e.target.closest('[data-mode]');
+        if (!tab) return;
+        state.viewMode = tab.getAttribute('data-mode');
+        renderMessages();
+      });
+    }
 
     // Detail header actions
     $('btn-reanalyze').addEventListener('click', async () => {
@@ -1166,7 +1547,7 @@
         $('lightbox-title').textContent = name || '图片预览';
         $('lightbox-img').src = url;
         $('lightbox-download').href = url;
-        openModal('modal-image');
+        openModal('modal-image', previewBtn);
         return;
       }
       const splitBtn = e.target.closest('[data-split-msg]');
@@ -1198,6 +1579,23 @@
         } else {
           toast((data && data.error) || '删除失败', 'error');
         }
+        return;
+      }
+      const editRecBtn = e.target.closest('[data-edit-record]');
+      if (editRecBtn) {
+        const recId = Number(editRecBtn.getAttribute('data-edit-record'));
+        const rec = state.selectedRecords.find((r) => Number(r.id) === recId);
+        if (rec) openRecordPanel(rec);
+        return;
+      }
+      const delRecBtn = e.target.closest('[data-del-record]');
+      if (delRecBtn) {
+        const recId = Number(delRecBtn.getAttribute('data-del-record'));
+        const { ok, data } = await api('/mail/record/delete', { method: 'POST', body: { id: recId } });
+        if (ok && data && data.ok) {
+          toast('记录已删除', 'ok');
+          await loadCaseDetail(state.selectedId, true);
+        }
       }
     });
 
@@ -1228,6 +1626,10 @@
 
     async function handleCaseAction (action) {
       if (!action || !state.selectedId) return;
+      if (action === 'append') {
+        openComposer('append');
+        return;
+      }
       if (action === 'complete' || action === 'reopen') {
         const done = action === 'complete';
         const { ok, data } = await api('/mail/case/complete', {
@@ -1292,8 +1694,13 @@
         e.stopPropagation();
         const menu = $('detail-more-menu');
         if (!menu) return;
-        if (menu.classList.contains('hidden')) menu.classList.remove('is-closing', 'hidden');
-        else hidePopoverSmooth(menu);
+        if (window.LiquidUI && typeof window.LiquidUI.toggleGooeyPopover === 'function') {
+          window.LiquidUI.toggleGooeyPopover(menu, $('btn-detail-more'), { from: 'top' });
+        } else if (menu.classList.contains('hidden')) {
+          menu.classList.remove('is-closing', 'hidden');
+        } else {
+          hidePopoverSmooth(menu);
+        }
       });
     }
     if ($('detail-more-menu')) {
@@ -1333,7 +1740,7 @@
       });
     }
 
-    // Record form
+    // Record form (supports both create and edit)
     $('record-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!state.selectedId) return;
@@ -1342,45 +1749,59 @@
         toast('请填写「做了什么」', 'warn');
         return;
       }
+      const editId = Number($('rec-edit-id').value || 0);
+      const status = $('rec-status').value || '';
       const btn = $('rec-submit');
       btn.disabled = true;
       try {
-        const { ok, data } = await api('/mail/case/record', {
-          method: 'POST',
-          body: {
-            id: state.selectedId,
-            action,
-            detail: $('rec-detail').value.trim(),
-            nextStep: $('rec-next').value.trim(),
-            status: $('rec-status').value || '',
-          },
-        });
+        const endpoint = editId ? '/mail/record/update' : '/mail/case/record';
+        const payload = editId
+          ? {
+              id: editId,
+              caseId: state.selectedId,
+              action,
+              detail: $('rec-detail').value.trim(),
+              nextStep: $('rec-next').value.trim(),
+              status,
+            }
+          : {
+              id: state.selectedId,
+              action,
+              detail: $('rec-detail').value.trim(),
+              nextStep: $('rec-next').value.trim(),
+              status,
+            };
+        const { ok, data } = await api(endpoint, { method: 'POST', body: payload });
         if (ok && data && data.ok) {
+          $('rec-edit-id').value = '';
           $('rec-action').value = '';
           $('rec-detail').value = '';
           $('rec-next').value = '';
           $('rec-status').value = '';
-          toast('已添加处理记录', 'ok');
+          closeRecordPanel();
+          toast(editId ? '跟进记录已更新' : '已添加跟进记录', 'ok');
           await Promise.all([loadSummary(), loadCases(true), loadCaseDetail(state.selectedId, true)]);
         } else {
-          toast((data && data.error) || '添加失败', 'error');
+          toast((data && data.error) || '保存失败', 'error');
         }
       } finally {
         btn.disabled = false;
       }
     });
 
-    // Delete record
-    $('records-timeline').addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-del-record]');
-      if (!btn) return;
-      const id = Number(btn.getAttribute('data-del-record'));
-      const { ok, data } = await api('/mail/record/delete', { method: 'POST', body: { id } });
-      if (ok && data && data.ok) {
-        toast('记录已删除', 'ok');
-        await loadCaseDetail(state.selectedId, true);
-      }
-    });
+    // Legacy delete record listener (guarded)
+    if ($('records-timeline')) {
+      $('records-timeline').addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-del-record]');
+        if (!btn) return;
+        const id = Number(btn.getAttribute('data-del-record'));
+        const { ok, data } = await api('/mail/record/delete', { method: 'POST', body: { id } });
+        if (ok && data && data.ok) {
+          toast('记录已删除', 'ok');
+          await loadCaseDetail(state.selectedId, true);
+        }
+      });
+    }
 
     // Composer events
     $('composer-source-pills').addEventListener('click', (e) => {
@@ -1537,19 +1958,20 @@
       }
     });
 
-    // Save LLM Settings
+    // Save LLM Settings (saves via /mail/settings -> llm patch)
     $('settings-llm-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const body = {
+      const llm = {
         baseUrl: $('set-llm-base').value.trim(),
         model: $('set-llm-model').value.trim(),
       };
       const key = $('set-llm-key').value.trim();
-      if (key) body.apiKey = key;
-      const { ok, data } = await api('/mail/llm', { method: 'POST', body });
+      if (key) llm.apiKey = key;
+      const { ok, data } = await api('/mail/settings', { method: 'POST', body: { llm } });
       if (ok && data && data.ok !== false) {
         toast('AI 模型配置已保存', 'ok');
         $('set-llm-key').value = '';
+        await loadSummary();
       } else {
         toast((data && data.error) || '保存模型配置失败', 'error');
       }
@@ -1634,9 +2056,14 @@
   }
 
   function updateStatusTabUI () {
-    document.querySelectorAll('.pane-left .seg-tab').forEach((tab) => {
-      tab.classList.toggle('active', tab.getAttribute('data-status') === state.statusTab);
-    });
+    const isTrash = state.statusTab === 'deleted';
+    if ($('btn-trash-tab')) {
+      $('btn-trash-tab').classList.toggle('is-active', isTrash);
+      $('btn-trash-tab').setAttribute('aria-pressed', String(isTrash));
+    }
+    if (state.segControls.status) {
+      state.segControls.status.sync(isTrash ? '' : state.statusTab);
+    }
   }
 
   function setStatusTab (tab) {
@@ -1648,10 +2075,16 @@
   // ---------- Init ----------
   function init () {
     let saved = 'light';
+    let savedLite = false;
     try {
       saved = localStorage.getItem(THEME_KEY) || 'light';
+      savedLite = localStorage.getItem(LITE_KEY) === '1';
+      state.leftCollapsed = localStorage.getItem(LEFT_COLLAPSED_KEY) === '1';
+      state.rightCollapsed = localStorage.getItem(RIGHT_COLLAPSED_KEY) === '1';
     } catch {}
     applyTheme(saved);
+    applyLiteMode(savedLite, false);
+    applySidebarCollapse();
     bindEvents();
     checkAuth();
   }

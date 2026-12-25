@@ -4,32 +4,46 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Mail Cases · 客户邮件与事项跟进</title>
-  <link rel="stylesheet" href="./styles.css?v=20261225e">
+  <title>Mail Cases · 液态玻璃工作台</title>
+  <link rel="stylesheet" href="./styles.css?v=20261225l">
   <script>
     (function () {
       try {
+        var root = document.documentElement;
         var saved = localStorage.getItem('mc_theme');
         if (saved === 'dark' || saved === 'light') {
-          document.documentElement.setAttribute('data-theme', saved);
+          root.setAttribute('data-theme', saved);
+        }
+        var isLite = localStorage.getItem('mc_lite_mode') === '1';
+        if (isLite) {
+          root.setAttribute('data-lite', 'true');
         }
         var savedOpacity = localStorage.getItem('mc_glass_opacity');
-        var ov = savedOpacity !== null ? Math.max(0, Math.min(100, Number(savedOpacity))) : 45;
-        if (Number.isNaN(ov)) ov = 45;
-        document.documentElement.style.setProperty('--glass-alpha', (ov / 100).toFixed(2));
-        document.documentElement.style.setProperty('--glass-blur-px', Math.round(4 + ov * 0.20) + 'px');
-        document.documentElement.setAttribute('data-low-opacity', ov <= 30 ? 'true' : 'false');
+        var ov = savedOpacity !== null ? Math.max(20, Math.min(88, Number(savedOpacity))) : 52;
+        if (Number.isNaN(ov)) ov = 52;
+        root.style.setProperty('--glass-alpha', (ov / 100).toFixed(2));
+        root.style.setProperty('--glass-blur-px', Math.round(16 + ov * 0.34) + 'px');
 
         var savedRadius = localStorage.getItem('mc_glass_radius');
-        var rv = savedRadius !== null ? Math.max(4, Math.min(32, Number(savedRadius))) : 18;
-        if (Number.isNaN(rv)) rv = 18;
-        document.documentElement.style.setProperty('--radius-outer', rv + 'px');
-        document.documentElement.style.setProperty('--radius-inner', Math.max(6, Math.round(rv * 0.56)) + 'px');
-        document.documentElement.style.setProperty('--smooth-corners', String(rv <= 8 ? 8 : rv <= 18 ? 5.2 : 3.8));
+        var rv = savedRadius !== null ? Math.max(6, Math.min(28, Number(savedRadius))) : 16;
+        if (Number.isNaN(rv)) rv = 16;
+        root.style.setProperty('--radius-outer', rv + 'px');
+        root.style.setProperty('--radius-inner', Math.max(8, Math.round(rv * 0.65)) + 'px');
+        root.style.setProperty('--corner-radius', rv + 'px');
 
-        if (window.CSS && 'paintWorklet' in window.CSS) {
+        if (localStorage.getItem('mc_left_collapsed') === '1') {
+          root.classList.add('pref-left-collapsed');
+        }
+        if (localStorage.getItem('mc_right_collapsed') === '1') {
+          root.classList.add('pref-right-collapsed');
+        }
+
+        if (!isLite && window.CSS && 'paintWorklet' in window.CSS) {
           window.CSS.paintWorklet.addModule('./smooth-corners.js').then(function () {
-            document.documentElement.classList.add('has-smooth-corners');
+            window.__mcSmoothCornersLoaded = true;
+            if (root.getAttribute('data-lite') !== 'true') {
+              root.classList.add('has-smooth-corners');
+            }
           }).catch(function () {});
         }
       } catch (e) {}
@@ -37,16 +51,12 @@
   </script>
 </head>
 <body>
-  <!-- Subtle Ambient Canvas -->
-  <div class="ambient-bg" aria-hidden="true">
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
-  </div>
+  <!-- Full-Bleed Wallpaper Layer (center transparent, sidebars frosted over it) -->
+  <div id="wallpaper-layer" aria-hidden="true"></div>
 
-  <!-- Loading Splash -->
+  <!-- Splash Screen -->
   <div id="app-splash" class="splash-screen">
-    <div class="splash-card glass-surface">
+    <div class="splash-card lg-popover">
       <div class="brand-mark brand-mark-lg">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2.5" y="4.5" width="19" height="15" rx="4"/>
@@ -60,11 +70,18 @@
 
   <!-- Login View -->
   <section id="login-view" class="login-view hidden" aria-label="登录">
-    <button id="login-theme-toggle" class="icon-btn glass-pill login-theme-btn" type="button" title="切换液态玻璃主题" aria-label="切换主题">
-      <span class="theme-icon-slot"></span>
-    </button>
+    <div class="login-corner-controls">
+      <button id="login-lite-toggle" class="icon-btn glass-pill lite-toggle-btn" type="button" title="轻量化模式（关闭毛玻璃模糊与动画）" aria-label="切换轻量化模式" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13 2 4.5 13H12l-1 9 8.5-11H12l1-9Z"/>
+        </svg>
+      </button>
+      <button id="login-theme-toggle" class="icon-btn glass-pill login-theme-btn" type="button" title="切换明暗主题" aria-label="切换主题">
+        <span class="theme-icon-slot"></span>
+      </button>
+    </div>
 
-    <div class="login-card glass-surface animate-reveal">
+    <div class="login-card lg-popover">
       <div class="login-header">
         <div class="brand-mark brand-mark-lg">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -149,409 +166,425 @@
     </div>
   </section>
 
-  <!-- Main 3-Column Liquid Glass Workbench -->
-  <div id="workbench-view" class="workbench-shell hidden">
-    <!-- Minimalist Liquid Glass Topbar (52px) -->
-    <header class="topbar glass-surface">
-      <div class="topbar-left">
-        <div class="brand-inline">
-          <div class="brand-mark brand-mark-sm">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2.5" y="4.5" width="19" height="15" rx="4"/>
-              <path d="M3.5 7.5 11.1 13a1.6 1.6 0 0 0 1.8 0l7.6-5.5"/>
-              <circle cx="18.5" cy="6.5" r="2.2" fill="currentColor" stroke="none" opacity="0.9"/>
+  <!-- Main 3-Column Liquid Glass Conversational Workbench -->
+  <div id="workbench-view" class="workbench-layout hidden">
+    <!-- Left Sidebar: macOS Collapsible Frosted Rail (290px <-> 64px) -->
+    <aside id="left-sidebar" class="lg-sidebar-left" aria-label="事项列表">
+      <div class="sidebar-top">
+        <div class="sidebar-brand-group">
+          <button id="btn-toggle-left" class="icon-btn icon-btn-sm sidebar-collapse-btn" type="button" title="折叠 / 展开左侧栏" aria-label="折叠左侧栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3.5"/>
+              <path d="M9 4v16"/>
             </svg>
-          </div>
-          <span class="brand-name">Mail Cases</span>
-        </div>
-
-        <div class="stats-group" aria-label="事项统计">
-          <button class="stat-item" type="button" data-quick-tab="active" title="查看进行中">
-            <span class="dot dot-active"></span>
-            <span>待办</span>
-            <span id="stat-active" class="stat-num tabular">0</span>
           </button>
-          <button class="stat-item" type="button" data-quick-tab="waiting" title="查看等待客户">
-            <span class="dot dot-waiting"></span>
-            <span>等待客户</span>
-            <span id="stat-waiting" class="stat-num tabular">0</span>
-          </button>
-          <div class="stat-item stat-item-static" title="今日事项">
-            <span class="dot dot-today"></span>
-            <span>今日</span>
-            <span id="stat-today" class="stat-num tabular">0</span>
-          </div>
-          <div id="sync-status-pill" class="stat-item stat-item-sync" title="同步状态">
-            <span id="sync-dot" class="sync-indicator"></span>
-            <span id="sync-text" class="sync-text">尚未整理</span>
-          </div>
+          <span class="sidebar-brand-title">Mail Cases</span>
         </div>
-      </div>
-
-      <div class="topbar-right">
-        <button id="btn-run-sync" class="btn btn-secondary btn-sm" type="button" title="抓取并整理新邮件">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M20.49 9A9 9 0 0 0 5.64 5.64L3 8"/>
-            <path d="M3 3.5V8h4.5"/>
-            <path d="M3.51 15a9 9 0 0 0 14.85 3.36L21 16"/>
-            <path d="M21 20.5V16h-4.5"/>
-          </svg>
-          <span>立即整理</span>
-        </button>
-
-        <button id="btn-new-case" class="btn btn-primary btn-sm" type="button">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+        <button id="btn-new-case" class="btn btn-ink btn-xs sidebar-new-btn" type="button" title="新建事项">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <path d="M12 5v14M5 12h14"/>
           </svg>
-          <span>新建事项</span>
+          <span>新建</span>
         </button>
+      </div>
 
-        <div class="topbar-divider"></div>
-
-        <!-- Opacity Control -->
-        <div class="popover-control-wrap">
-          <button id="btn-opacity-toggle" class="icon-btn" type="button" title="调节玻璃透明度" aria-label="调节透明度" aria-expanded="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3.2c-2.6 3.2-6.5 7.4-6.5 11.05a6.5 6.5 0 1 0 13 0C18.5 10.6 14.6 6.4 12 3.2Z"/>
-              <path d="M9.2 14.8a3.2 3.2 0 0 0 3.2 2.9"/>
+      <div class="sidebar-controls">
+        <div class="search-row">
+          <div class="lg-search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7"/>
+              <path d="M20 20l-3.5-3.5"/>
             </svg>
-          </button>
-          <div id="opacity-popover" class="control-popover opacity-popover hidden" role="dialog" aria-label="玻璃透明度">
-            <div class="popover-head">
-              <span>玻璃透明度</span>
-              <span id="opacity-value-badge" class="popover-value-badge tabular">45%</span>
+            <input id="search-input" type="search" placeholder="搜索客户、标题…" autocomplete="off">
+            <select id="search-scope" class="search-scope-compact" aria-label="搜索范围" title="搜索范围">
+              <option value="all">全部</option>
+              <option value="customer">客户</option>
+              <option value="title">标题</option>
+              <option value="summary">摘要</option>
+              <option value="email_addr">邮箱</option>
+              <option value="src_email">邮件</option>
+              <option value="src_chat">微信/QQ</option>
+            </select>
+          </div>
+          <div class="filter-anchor">
+            <button id="btn-filter-toggle" class="icon-btn icon-btn-sm" type="button" title="排序与日期筛选" aria-label="排序与筛选">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 6h16M7 12h10M10 18h4"/>
+              </svg>
+              <span id="filter-active-dot" class="btn-dot hidden"></span>
+            </button>
+            <div id="filter-popover" class="lg-popover filter-popover hidden">
+              <div class="popover-head"><span>排序与筛选</span></div>
+              <label class="field-group field-group-sm">
+                <span class="field-label">排序方式</span>
+                <select id="filter-sort" class="select-shell">
+                  <option value="activity">最近动态</option>
+                  <option value="received">收到日期</option>
+                  <option value="status">处理状态</option>
+                </select>
+              </label>
+              <label class="field-group field-group-sm">
+                <span class="field-label">开始日期</span>
+                <input id="filter-from" class="input-plain" type="date">
+              </label>
+              <label class="field-group field-group-sm">
+                <span class="field-label">结束日期</span>
+                <input id="filter-to" class="input-plain" type="date">
+              </label>
+              <div class="popover-actions">
+                <button id="btn-filter-reset" class="btn btn-glass btn-xs" type="button">重置</button>
+                <button id="btn-filter-apply" class="btn btn-ink btn-xs" type="button">应用</button>
+              </div>
             </div>
-            <input id="opacity-slider" class="popover-slider" type="range" min="0" max="100" step="2" value="45" aria-label="拖动调整透明度">
-            <div class="popover-presets">
-              <button type="button" class="preset-btn" data-opacity="10">晶透 10%</button>
-              <button type="button" class="preset-btn" data-opacity="45">均衡 45%</button>
-              <button type="button" class="preset-btn" data-opacity="80">磨砂 80%</button>
-            </div>
-            <div class="popover-tip">WebGL2 光学折射 · 低透明度自动开启文字清晰保护</div>
           </div>
         </div>
 
-        <!-- R-Corner Radius Control -->
-        <div class="popover-control-wrap">
-          <button id="btn-radius-toggle" class="icon-btn" type="button" title="调节圆角半径" aria-label="调节圆角半径" aria-expanded="false">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 15.5V11a7 7 0 0 1 7-7h4.5"/>
-              <path d="M4 20h10.5a5.5 5.5 0 0 0 5.5-5.5V4" opacity="0.35"/>
-              <circle cx="11" cy="11" r="1.5" fill="currentColor" stroke="none"/>
-            </svg>
-          </button>
-          <div id="radius-popover" class="control-popover radius-popover hidden" role="dialog" aria-label="圆角大小">
-            <div class="popover-head">
-              <span>界面圆角</span>
-              <span id="radius-value-badge" class="popover-value-badge tabular">18px</span>
-            </div>
-            <input id="radius-slider" class="popover-slider" type="range" min="4" max="32" step="2" value="18" aria-label="拖动调整圆角">
-            <div class="popover-presets">
-              <button type="button" class="preset-btn" data-radius="10">利落 10px</button>
-              <button type="button" class="preset-btn" data-radius="18">超椭圆 18px</button>
-              <button type="button" class="preset-btn" data-radius="28">液滴 28px</button>
-            </div>
-            <div class="popover-tip">基于 Smooth Corners 超椭圆连续曲率</div>
+        <!-- Draggable Segmented Control + Trash Toggle -->
+        <div class="seg-filter-row">
+          <div id="status-seg-track" class="lg-seg-track" role="tablist" aria-label="事项状态筛选">
+            <span class="lg-seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="lg-seg-option active" role="tab" data-val="active">进行中</button>
+            <button type="button" class="lg-seg-option" role="tab" data-val="waiting">等待</button>
+            <button type="button" class="lg-seg-option" role="tab" data-val="done">已完成</button>
           </div>
-        </div>
-
-        <button id="btn-theme-toggle" class="icon-btn" type="button" title="切换明暗主题" aria-label="切换主题">
-          <span class="theme-icon-slot"></span>
-        </button>
-
-        <button id="btn-open-settings" class="btn btn-ghost btn-sm" type="button" title="系统设置">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M15.25 12a3.25 3.25 0 1 1-6.5 0 3.25 3.25 0 0 1 6.5 0Z"/>
-            <path d="M21 12.78v-1.56c0-.8-.57-1.48-1.36-1.62l-.96-.17a1.55 1.55 0 0 1-1.15-.95l-.02-.05a1.55 1.55 0 0 1 .27-1.48l.56-.79c.46-.65.38-1.54-.19-2.1l-1.1-1.1a1.64 1.64 0 0 0-2.1-.19l-.79.56a1.55 1.55 0 0 1-1.48.27l-.05-.02a1.55 1.55 0 0 1-.95-1.15l-.17-.96A1.64 1.64 0 0 0 12.78 3h-1.56c-.8 0-1.48.57-1.62 1.36l-.17.96a1.55 1.55 0 0 1-.95 1.15l-.05.02a1.55 1.55 0 0 1-1.48-.27l-.79-.56a1.64 1.64 0 0 0-2.1.19l-1.1 1.1a1.64 1.64 0 0 0-.19 2.1l.56.79a1.55 1.55 0 0 1 .27 1.48l-.02.05a1.55 1.55 0 0 1-1.15.95l-.96.17A1.64 1.64 0 0 0 3 11.22v1.56c0 .8.57 1.48 1.36 1.62l.96.17c.52.09.96.45 1.15.95l.02.05c.2.5.1 1.07-.27 1.48l-.56.79c-.46.65-.38 1.54.19 2.1l1.1 1.1c.56.57 1.45.65 2.1.19l.79-.56c.41-.37.98-.47 1.48-.27l.05.02c.5.19.86.63.95 1.15l.17.96c.14.79.82 1.36 1.62 1.36h1.56c.8 0 1.48-.57 1.62-1.36l.17-.96c.09-.52.45-.96.95-1.15l.05-.02c.5-.2 1.07-.1 1.48.27l.79.56c.65.46 1.54.38 2.1-.19l1.1-1.1c.57-.56.65-1.45.19-2.1l-.56-.79a1.55 1.55 0 0 1-.27-1.48l.02-.05c.19-.5.63-.86 1.15-.95l.96-.17c.79-.14 1.36-.82 1.36-1.62Z"/>
-          </svg>
-          <span>设置</span>
-        </button>
-
-        <div class="user-badge">
-          <span id="user-avatar" class="user-avatar">A</span>
-          <span id="user-name" class="user-name">admin</span>
-          <button id="btn-logout" class="user-logout-btn" type="button" title="退出登录" aria-label="退出登录">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-              <path d="M16 17l5-5-5-5"/>
-              <path d="M21 12H9"/>
+          <button id="btn-trash-tab" class="icon-btn icon-btn-sm trash-tab-btn" type="button" title="回收站" aria-label="回收站" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16"/>
+              <path d="M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2"/>
+              <path d="M6.5 7l.8 12.2A2 2 0 0 0 9.3 21h5.4a2 2 0 0 0 2-1.8L17.5 7"/>
             </svg>
           </button>
         </div>
       </div>
-    </header>
 
-    <!-- 3-Column Body -->
-    <main class="workbench-grid">
-      <!-- Left Glass Pane: Case List -->
-      <aside class="pane pane-left glass-surface" aria-label="事项列表">
-        <div class="pane-head">
-          <div class="search-row">
-            <div class="search-shell">
-              <select id="search-scope" class="search-scope-select" aria-label="搜索范围">
-                <option value="all">全部</option>
-                <option value="customer">客户</option>
-                <option value="title">标题</option>
-                <option value="summary">摘要</option>
-                <option value="email_addr">邮箱</option>
-                <option value="src_email">仅邮件</option>
-                <option value="src_chat">仅微信/QQ</option>
-              </select>
-              <input id="search-input" type="search" placeholder="请输入搜索内容…" autocomplete="off">
-              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-                <circle cx="11" cy="11" r="7"/>
-                <path d="M20 20l-3.5-3.5"/>
+      <!-- Expanded Cards / Collapsed 64px Avatar Rail -->
+      <div id="case-list" class="sidebar-scroll case-list"></div>
+
+      <!-- Left Sidebar Footer: Sync Status + Count + Compact Utility Actions -->
+      <div class="sidebar-footer">
+        <div class="sidebar-sync-row">
+          <button id="sync-status-pill" class="sync-pill-btn" type="button" title="点击立即抓取并整理新邮件">
+            <span id="sync-dot" class="sync-indicator"></span>
+            <span id="sync-text" class="sync-text">尚未整理</span>
+          </button>
+          <span id="case-count-label" class="sidebar-count tabular">0 项</span>
+        </div>
+
+        <div class="sidebar-utility-row">
+          <button id="btn-run-sync" class="icon-btn icon-btn-xs" type="button" title="立即整理新邮件" aria-label="立即整理新邮件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20.49 9A9 9 0 0 0 5.64 5.64L3 8"/>
+              <path d="M3 3.5V8h4.5"/>
+              <path d="M3.51 15a9 9 0 0 0 14.85 3.36L21 16"/>
+              <path d="M21 20.5V16h-4.5"/>
+            </svg>
+          </button>
+
+          <!-- Appearance Popover (Opacity + Radius) -->
+          <div class="popover-control-wrap">
+            <button id="btn-appearance-toggle" class="icon-btn icon-btn-xs" type="button" title="调节玻璃透明度与圆角" aria-label="外观微调" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3.2c-2.6 3.2-6.5 7.4-6.5 11.05a6.5 6.5 0 1 0 13 0C18.5 10.6 14.6 6.4 12 3.2Z"/>
               </svg>
-            </div>
-            <div class="filter-anchor">
-              <button id="btn-filter-toggle" class="icon-btn icon-btn-sm" type="button" title="排序与日期筛选" aria-label="排序与筛选">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M4 6h16M7 12h10M10 18h4"/>
-                </svg>
-                <span id="filter-active-dot" class="btn-dot hidden"></span>
-              </button>
-              <div id="filter-popover" class="filter-popover glass-surface hidden">
-                <div class="popover-title">排序与筛选</div>
-                <label class="field-group field-group-sm">
-                  <span class="field-label">排序方式</span>
-                  <select id="filter-sort" class="select-shell">
-                    <option value="activity">最近动态</option>
-                    <option value="received">收到日期</option>
-                    <option value="status">处理状态</option>
-                  </select>
-                </label>
-                <label class="field-group field-group-sm">
-                  <span class="field-label">开始日期</span>
-                  <input id="filter-from" class="input-plain" type="date">
-                </label>
-                <label class="field-group field-group-sm">
-                  <span class="field-label">结束日期</span>
-                  <input id="filter-to" class="input-plain" type="date">
-                </label>
-                <div class="popover-actions">
-                  <button id="btn-filter-reset" class="btn btn-secondary btn-xs" type="button">重置</button>
-                  <button id="btn-filter-apply" class="btn btn-primary btn-xs" type="button">应用</button>
-                </div>
+            </button>
+            <div id="appearance-popover" class="lg-popover appearance-popover hidden" role="dialog" aria-label="玻璃质感调节">
+              <div class="popover-head">
+                <span>玻璃磨砂浓度</span>
+                <span id="opacity-value-badge" class="popover-value-badge tabular">52%</span>
+              </div>
+              <input id="opacity-slider" class="popover-slider" type="range" min="20" max="88" step="1" value="52" aria-label="调整玻璃磨砂浓度">
+              <div class="popover-presets">
+                <button type="button" class="preset-btn" data-opacity="32">清透 32%</button>
+                <button type="button" class="preset-btn" data-opacity="52">均衡 52%</button>
+                <button type="button" class="preset-btn" data-opacity="76">厚磨砂 76%</button>
+              </div>
+              <div class="popover-sep"></div>
+              <div class="popover-head">
+                <span>界面圆角</span>
+                <span id="radius-value-badge" class="popover-value-badge tabular">16px</span>
+              </div>
+              <input id="radius-slider" class="popover-slider" type="range" min="6" max="28" step="2" value="16" aria-label="调整界面圆角">
+              <div class="popover-presets">
+                <button type="button" class="preset-btn" data-radius="10">利落</button>
+                <button type="button" class="preset-btn" data-radius="16">默认</button>
+                <button type="button" class="preset-btn" data-radius="24">柔润</button>
               </div>
             </div>
           </div>
 
-          <div class="segmented-tabs" role="tablist" aria-label="状态筛选">
-            <button class="seg-tab active" role="tab" type="button" data-status="active">进行中</button>
-            <button class="seg-tab" role="tab" type="button" data-status="waiting">等待客户</button>
-            <button class="seg-tab" role="tab" type="button" data-status="done">已完成</button>
-            <button class="seg-tab" role="tab" type="button" data-status="deleted">回收站</button>
-          </div>
-        </div>
+          <button id="btn-lite-toggle" class="icon-btn icon-btn-xs lite-toggle-btn" type="button" title="轻量化模式（关闭毛玻璃模糊与动画）" aria-label="切换轻量化模式" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2 4.5 13H12l-1 9 8.5-11H12l1-9Z"/>
+            </svg>
+          </button>
 
-        <div id="case-list" class="pane-scroll case-list">
-          <!-- populated dynamically -->
-        </div>
-      </aside>
+          <button id="btn-theme-toggle" class="icon-btn icon-btn-xs" type="button" title="切换明暗主题" aria-label="切换主题">
+            <span class="theme-icon-slot"></span>
+          </button>
 
-      <!-- Center Glass Pane: Case Detail -->
-      <section class="pane pane-center glass-reading" aria-label="事项详情">
-        <div id="detail-empty" class="empty-state">
+          <button id="btn-open-settings" class="icon-btn icon-btn-xs" type="button" title="系统设置" aria-label="系统设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/>
+            </svg>
+          </button>
+
+          <span class="sidebar-footer-spacer"></span>
+
+          <button id="btn-logout" class="sidebar-user-btn" type="button" title="退出登录">
+            <span id="user-avatar" class="user-avatar-sm">A</span>
+            <span id="user-name" class="user-name-sm">admin</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Pane: Transparent over Full-Bleed Wallpaper -->
+    <main id="center-pane" class="center-pane" aria-label="对话式邮件详情">
+      <div id="detail-empty" class="center-empty">
+        <div class="empty-glass-card lg-popover">
           <div class="empty-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="5" width="18" height="14" rx="3.5"/>
               <path d="M3.5 7.5 11.1 13a1.5 1.5 0 0 0 1.8 0l7.6-5.5"/>
             </svg>
           </div>
-          <h3>选择一条事项查看详情</h3>
-          <p>在左侧点击邮件或手动事项，或点击右上角「新建事项」记录微信 / QQ 客户跟进。</p>
+          <h3>选择一条事项开始跟进</h3>
+          <p>在左侧点击客户事项查看对话式邮件流与内部跟进，或点击「+ 新建」手动录入微信 / QQ 问题。</p>
+        </div>
+      </div>
+
+      <div id="detail-content" class="center-content hidden">
+        <!-- Floating Liquid Glass Header (rounded-2xl) -->
+        <header class="lg-header center-header">
+          <div class="center-header-left">
+            <div class="header-title-row">
+              <h2 id="detail-title" class="header-case-title"></h2>
+              <span id="detail-status-pill" class="header-status-pill" aria-label="当前状态（只读）">
+                <span class="dot dot-todo"></span>
+                <span class="status-text">未开始</span>
+              </span>
+              <span id="detail-pending-badge" class="pending-chip hidden"></span>
+            </div>
+            <div class="header-meta-row">
+              <span id="detail-customer" class="header-customer"></span>
+              <span class="header-sep">·</span>
+              <button id="detail-email" class="header-email-btn" type="button" title="点击复制邮箱"></button>
+              <span id="detail-source-badge" class="source-badge">邮箱</span>
+            </div>
+          </div>
+
+          <div class="center-header-right">
+            <!-- Draggable Language Switcher -->
+            <div id="lang-seg-track" class="lg-seg-track lg-seg-compact" role="tablist" aria-label="翻译显示模式">
+              <span class="lg-seg-thumb" aria-hidden="true"></span>
+              <button type="button" class="lg-seg-option active" role="tab" data-val="bilingual">中英对照</button>
+              <button type="button" class="lg-seg-option" role="tab" data-val="orig">原文</button>
+              <button type="button" class="lg-seg-option" role="tab" data-val="zh">中文</button>
+            </div>
+
+            <!-- Wallpaper Switcher -->
+            <div class="popover-control-wrap">
+              <button id="btn-wallpaper-toggle" class="btn btn-glass btn-xs header-tool-btn" type="button" title="切换背景壁纸" aria-expanded="false">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="3"/>
+                  <circle cx="8.5" cy="9.5" r="1.5"/>
+                  <path d="M21 15l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19"/>
+                </svg>
+                <span>壁纸</span>
+              </button>
+              <div id="wallpaper-popover" class="lg-popover wallpaper-popover hidden" role="dialog" aria-label="选择壁纸">
+                <div class="popover-head">
+                  <span>工作台壁纸</span>
+                  <label class="wallpaper-upload-link">
+                    <input id="wallpaper-file-input" type="file" accept="image/*" hidden>
+                    <span>上传本地图片</span>
+                  </label>
+                </div>
+                <div id="wallpaper-grid" class="wallpaper-grid"></div>
+              </div>
+            </div>
+
+            <!-- More Actions Menu -->
+            <div class="more-menu-wrap">
+              <button id="btn-detail-more" class="icon-btn icon-btn-sm header-icon-btn" type="button" title="更多操作" aria-label="更多操作" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+                  <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>
+                </svg>
+              </button>
+              <div id="detail-more-menu" class="lg-popover dropdown-menu hidden" role="menu"></div>
+            </div>
+
+            <!-- Right Sidebar Collapse Button -->
+            <button id="btn-toggle-right" class="icon-btn icon-btn-sm header-icon-btn" type="button" title="折叠 / 展开右侧参考栏" aria-label="折叠右侧栏">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="3.5"/>
+                <path d="M15 4v16"/>
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Transparent Conversational Email & Record Stream -->
+        <div id="chat-stream" class="chat-stream">
+          <div id="messages-list" class="messages-flow"></div>
         </div>
 
-        <div id="detail-content" class="detail-wrap hidden">
-          <!-- Fixed Detail Header -->
-          <div class="detail-header">
-            <div class="detail-header-top">
-              <div class="detail-meta-top">
-                <span id="detail-source-badge" class="source-badge">邮箱</span>
-                <span id="detail-date-tag" class="meta-chip tabular"></span>
-                <span id="detail-pending-badge" class="pending-chip hidden"></span>
-              </div>
-              <div class="detail-actions">
-                <button id="btn-reanalyze" class="btn btn-ghost btn-xs" type="button" title="重新调用 AI 整理未完成的消息">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3Z"/>
-                    <path d="M19 16l.8 1.9L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/>
-                  </svg>
-                  <span>重新整理</span>
+        <!-- Grounded Full-Width Bottom Glass Dock -->
+        <div class="lg-dock center-dock" role="toolbar" aria-label="底部操作栏">
+          <div class="dock-left">
+            <span class="dock-meta">
+              <span class="breathing-dot" aria-hidden="true"></span>
+              <span id="dock-meta-text" class="tabular">0 条往来</span>
+            </span>
+            <button id="btn-export-md" class="btn btn-glass btn-xs" type="button" title="导出为 Markdown">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4"/>
+                <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+              </svg>
+              <span>导出 MD</span>
+            </button>
+          </div>
+          <div class="dock-right">
+            <button id="btn-open-record-panel" class="btn btn-glass btn-sm" type="button">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M12 5v14M5 12h14"/>
+              </svg>
+              <span>添加跟进记录</span>
+            </button>
+            <button id="btn-open-ai-panel" class="btn btn-ink btn-sm" type="button">
+              <span class="ai-sparkle" aria-hidden="true">✦</span>
+              <span>AI 助手</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Split & Morph Overlay A: Follow-up Record Floating Card -->
+        <div id="record-float-panel" class="liquid-panel record-float-panel lg-popover" role="dialog" aria-label="跟进记录">
+          <div class="float-panel-head">
+            <span id="record-panel-title" class="float-panel-title">添加跟进记录</span>
+            <button id="btn-close-record-panel" class="icon-btn icon-btn-xs" type="button" aria-label="关闭跟进记录面板">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <form id="record-form" class="record-float-form">
+            <input id="rec-edit-id" type="hidden" value="">
+            <input id="rec-status" type="hidden" value="">
+            <label class="field-group field-group-sm">
+              <span class="field-label">做了什么 *</span>
+              <input id="rec-action" type="text" class="input-plain" placeholder="例如：已向品质部调取最新 CE 报告" required>
+            </label>
+            <label class="field-group field-group-sm">
+              <span class="field-label">补充细节（可选）</span>
+              <textarea id="rec-detail" rows="2" class="textarea-plain" placeholder="关键反馈、报价数字、内部对接人等"></textarea>
+            </label>
+            <label class="field-group field-group-sm">
+              <span class="field-label">下一步计划（可选）</span>
+              <input id="rec-next" type="text" class="input-plain" placeholder="例如：周五前向客户确认首批交期">
+            </label>
+            <div class="record-float-foot">
+              <div class="liquid-dd-wrap">
+                <button id="btn-rec-status-split" class="liquid-dd-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
+                  <span id="rec-status-label">不改状态</span>
+                  <svg class="dd-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>
                 </button>
-                <button id="btn-export-md" class="btn btn-ghost btn-xs" type="button" title="导出为 Markdown">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 3v12m0 0-4-4m4 4 4-4"/>
-                    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-                  </svg>
-                  <span>导出 MD</span>
-                </button>
-                <button id="btn-append-msg" class="btn btn-secondary btn-xs" type="button">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                    <path d="M12 5v14M5 12h14"/>
-                  </svg>
-                  <span>追加消息</span>
-                </button>
-                <button id="btn-header-complete" class="btn btn-primary btn-xs" type="button">标记完成</button>
-                <div class="more-menu-wrap">
-                  <button id="btn-detail-more" class="icon-btn icon-btn-sm" type="button" title="更多操作" aria-label="更多操作" aria-expanded="false">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                      <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/>
-                      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
-                      <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>
-                    </svg>
-                  </button>
-                  <div id="detail-more-menu" class="dropdown-menu hidden" role="menu"></div>
+                <div id="rec-status-menu" class="liquid-dd-menu lg-popover" role="listbox" aria-label="同步更新状态">
+                  <span class="liquid-dd-highlight" aria-hidden="true"></span>
+                  <div class="liquid-dd-option highlighted" role="option" data-val="">不改状态</div>
+                  <div class="liquid-dd-option" role="option" data-val="todo"><span class="dot dot-todo"></span>未开始</div>
+                  <div class="liquid-dd-option" role="option" data-val="doing"><span class="dot dot-doing"></span>处理中</div>
+                  <div class="liquid-dd-option" role="option" data-val="waiting"><span class="dot dot-waiting"></span>等待客户</div>
+                  <div class="liquid-dd-option" role="option" data-val="done"><span class="dot dot-done"></span>已完成</div>
                 </div>
               </div>
+              <button id="rec-submit" type="submit" class="btn btn-ink btn-sm">保存记录</button>
             </div>
-
-            <h2 id="detail-title" class="detail-title"></h2>
-
-            <div class="detail-customer-line">
-              <span id="detail-customer-avatar" class="customer-avatar"></span>
-              <span id="detail-customer" class="customer-name"></span>
-              <span id="detail-email" class="customer-email"></span>
-            </div>
-          </div>
-
-          <!-- Attio-style Detail View Tabs -->
-          <div id="detail-view-tabs" class="detail-tabs" role="tablist" aria-label="详情视图切换">
-            <button type="button" class="detail-tab active" role="tab" data-detail-tab="overview">总览</button>
-            <button type="button" class="detail-tab" role="tab" data-detail-tab="emails">往来邮件 <span id="tab-emails-count" class="tab-count tabular">0</span></button>
-            <button type="button" class="detail-tab" role="tab" data-detail-tab="asks">需求与建议 <span id="tab-asks-count" class="tab-count tabular">0</span></button>
-          </div>
-
-          <!-- Scrollable Detail Body -->
-          <div class="pane-scroll detail-scroll">
-            <!-- AI 摘要 -->
-            <div id="section-summary" class="summary-strip">
-              <div class="summary-label">✦ AI 摘要</div>
-              <p id="detail-summary" class="summary-text"></p>
-            </div>
-
-            <!-- 客户需求与处理建议 -->
-            <div id="section-asks" class="detail-section asks-section">
-              <div class="asks-subblock">
-                <div class="subblock-head">
-                  <span class="subblock-title">客户需求（Asks）</span>
-                  <span id="asks-count" class="count-pill tabular">0</span>
-                </div>
-                <ul id="detail-asks" class="flat-list ask-list"></ul>
-              </div>
-
-              <div class="asks-subblock">
-                <div class="subblock-head">
-                  <span class="subblock-title">处理建议</span>
-                  <span id="suggestions-count" class="count-pill tabular">0</span>
-                </div>
-                <ul id="detail-suggestions" class="flat-list suggestion-list"></ul>
-              </div>
-            </div>
-
-            <!-- 往来邮件 / 聊天记录 -->
-            <div id="section-emails" class="detail-section emails-section">
-              <div class="section-bar">
-                <div class="section-title-group">
-                  <h3 class="section-title">往来邮件 / 聊天记录</h3>
-                  <span id="detail-msg-count" class="count-pill tabular">0</span>
-                </div>
-                <div class="segmented-tabs segmented-compact" id="view-mode-tabs" role="tablist" aria-label="内容显示模式">
-                  <button class="seg-tab active" type="button" data-mode="bilingual">中英对照</button>
-                  <button class="seg-tab" type="button" data-mode="zh">中文</button>
-                  <button class="seg-tab" type="button" data-mode="orig">原文</button>
-                </div>
-              </div>
-
-              <div id="messages-list" class="messages-stack"></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Right Glass Pane: Properties & Follow-up Timeline -->
-      <aside class="pane pane-right glass-surface" aria-label="属性与跟进记录">
-        <div id="right-empty" class="empty-state empty-state-compact">
-          <div class="empty-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"/>
-              <path d="M12 7v5l3 2"/>
-            </svg>
-          </div>
-          <p>选择事项后可修改状态、添加跟进记录与查看时间线。</p>
+          </form>
         </div>
 
-        <div id="right-content" class="right-wrap hidden">
-          <!-- Properties Section -->
-          <div class="right-section props-section">
-            <div class="section-label">属性</div>
-            <div class="prop-list">
-              <div class="prop-row">
-                <span class="prop-key">处理状态</span>
-                <div class="prop-status-select-wrap">
-                  <span id="prop-status-dot" class="dot dot-todo"></span>
-                  <select id="prop-status-select" class="prop-select" aria-label="处理状态">
-                    <option value="todo">未开始</option>
-                    <option value="doing">处理中</option>
-                    <option value="waiting">等待客户</option>
-                    <option value="done">已完成</option>
-                  </select>
-                </div>
+        <!-- Split & Morph Overlay B: AI Assistant Full-Center Workspace -->
+        <div id="ai-assistant-panel" class="liquid-panel ai-assistant-panel lg-popover" role="dialog" aria-label="AI 助手">
+          <div class="ai-panel-head">
+            <div class="ai-panel-title-group">
+              <span class="ai-badge-icon" aria-hidden="true">✦</span>
+              <div>
+                <div class="ai-panel-title">AI 助手</div>
+                <div id="ai-case-context" class="ai-panel-sub">关联当前事项上下文</div>
               </div>
-              <div class="prop-row">
-                <span class="prop-key">来源渠道</span>
-                <span id="prop-source-val" class="prop-val">邮箱</span>
-              </div>
-              <div class="prop-row">
-                <span class="prop-key">创建日期</span>
-                <span id="prop-date-val" class="prop-val tabular">—</span>
-              </div>
-              <div class="prop-row">
-                <span class="prop-key">往来消息</span>
-                <span id="prop-msg-count" class="prop-val tabular">0 条</span>
-              </div>
+            </div>
+            <div class="ai-panel-actions">
+              <button id="btn-ai-clear" class="btn btn-glass btn-xs" type="button">清空对话</button>
+              <button id="btn-ai-close" class="icon-btn icon-btn-sm" type="button" title="收起 AI 助手" aria-label="收起 AI 助手">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
             </div>
           </div>
 
-          <!-- Quick Log Section -->
-          <div class="right-section log-section">
-            <div class="section-label">记一条处理记录</div>
-            <form id="record-form" class="record-form">
-              <input id="rec-action" type="text" class="input-plain" placeholder="做了什么 *（例如：已报价并附 CE 证书）" required>
-              <textarea id="rec-detail" rows="2" class="textarea-plain" placeholder="细节（可选）"></textarea>
-              <input id="rec-next" type="text" class="input-plain" placeholder="下一步（可选，例如：周五跟进确认）">
-              <div class="record-form-row">
-                <select id="rec-status" class="select-shell select-sm" aria-label="同步更新状态">
-                  <option value="">不改状态</option>
-                  <option value="todo">改为：未开始</option>
-                  <option value="doing">改为：处理中</option>
-                  <option value="waiting">改为：等待客户</option>
-                  <option value="done">改为：已完成</option>
-                </select>
-                <button id="rec-submit" type="submit" class="btn btn-primary btn-xs">添加记录</button>
-              </div>
-            </form>
+          <div id="ai-messages" class="ai-messages"></div>
+
+          <div class="ai-chips-row">
+            <button type="button" class="ai-chip" data-prompt="请帮我精炼总结这位客户的核心诉求与时间节点。">总结客户核心诉求</button>
+            <button type="button" class="ai-chip" data-prompt="结合往来邮件和内部跟进，帮我排查潜在的交期、认证或沟通风险。">排查交付与风险</button>
+            <button type="button" class="ai-chip" data-prompt="请起草一封专业、简洁的英文回复邮件，并附上中文说明。">起草英文回复邮件</button>
+            <button type="button" class="ai-chip" data-prompt="基于目前进展，帮我列出清晰的下一步跟进清单。">梳理下一步计划</button>
           </div>
 
-          <!-- Timeline Section -->
-          <div class="right-section timeline-section">
-            <div class="section-label-row">
-              <span class="section-label">跟进时间线</span>
-              <span id="records-count" class="count-pill tabular">0</span>
-            </div>
-            <div id="records-timeline" class="pane-scroll timeline-scroll"></div>
-          </div>
+          <form id="ai-chat-form" class="ai-input-bar">
+            <input id="ai-chat-input" type="text" class="input-plain" placeholder="输入问题，例如：客户要求的 EN 61800-5-1 需要注意什么？" autocomplete="off">
+            <button id="ai-chat-send" type="submit" class="btn btn-ink btn-sm">发送</button>
+          </form>
         </div>
-      </aside>
+      </div>
     </main>
+
+    <!-- Right Sidebar: Pure Read-Only Intelligence Reference Rail (320px) -->
+    <aside id="right-sidebar" class="lg-sidebar-right" aria-label="情报参考栏">
+      <div id="right-empty" class="right-empty">
+        <p>选择事项后显示 AI 摘要、客户需求与处理建议。</p>
+      </div>
+
+      <div id="right-content" class="right-content hidden">
+        <!-- AI 摘要 -->
+        <section class="intel-section">
+          <div class="intel-head">
+            <span class="intel-title"><span aria-hidden="true">✦</span> AI 摘要</span>
+            <button id="btn-reanalyze" class="intel-action-link" type="button" title="重新调用 AI 提炼摘要与建议">重新提炼</button>
+          </div>
+          <p id="detail-summary" class="intel-summary-text"></p>
+        </section>
+
+        <div class="intel-divider"></div>
+
+        <!-- 客户需求（纯只读参考卡片） -->
+        <section class="intel-section">
+          <div class="intel-head">
+            <span class="intel-title">客户需求</span>
+            <span class="intel-hint">仅供参考</span>
+          </div>
+          <ul id="detail-asks" class="intel-card-list"></ul>
+        </section>
+
+        <div class="intel-divider"></div>
+
+        <!-- 处理建议（带序号纯只读卡片） -->
+        <section class="intel-section">
+          <div class="intel-head">
+            <span class="intel-title">处理建议</span>
+          </div>
+          <ul id="detail-suggestions" class="intel-card-list intel-suggestion-list"></ul>
+        </section>
+      </div>
+    </aside>
   </div>
 
   <!-- Modal: Create / Append Manual Case -->
   <div id="modal-composer" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="composer-title">
-    <div class="modal-card glass-surface">
+    <div class="modal-card lg-popover">
       <div class="modal-head">
         <h3 id="composer-title" class="modal-title">新建事项</h3>
-        <button class="icon-btn icon-btn-sm glass-pill modal-close" type="button" data-close-modal="modal-composer" aria-label="关闭">
+        <button class="icon-btn icon-btn-sm modal-close" type="button" data-close-modal="modal-composer" aria-label="关闭">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
@@ -597,7 +630,7 @@
 
         <div class="modal-foot">
           <button type="button" class="btn btn-glass btn-sm" data-close-modal="modal-composer">取消</button>
-          <button id="composer-submit" type="submit" class="btn btn-primary btn-sm">保存事项</button>
+          <button id="composer-submit" type="submit" class="btn btn-ink btn-sm">保存事项</button>
         </div>
       </form>
     </div>
@@ -605,7 +638,7 @@
 
   <!-- Modal: Settings -->
   <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
-    <div class="modal-card modal-card-lg glass-surface">
+    <div class="modal-card modal-card-lg lg-popover">
       <div class="modal-head">
         <h3 id="settings-modal-title" class="modal-title modal-title-with-icon">
           <svg class="modal-title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -614,16 +647,17 @@
           </svg>
           <span>系统设置</span>
         </h3>
-        <button class="icon-btn icon-btn-sm glass-pill modal-close" type="button" data-close-modal="modal-settings" aria-label="关闭">
+        <button class="icon-btn icon-btn-sm modal-close" type="button" data-close-modal="modal-settings" aria-label="关闭">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button>
       </div>
 
       <div class="settings-tabs-wrap">
-        <div class="segmented-tabs" id="settings-tabs" role="tablist">
-          <button class="seg-tab active" type="button" data-stab="mail">邮箱配置</button>
-          <button class="seg-tab" type="button" data-stab="llm">AI 模型</button>
-          <button class="seg-tab" type="button" data-stab="account">账号与数据</button>
+        <div class="lg-seg-track settings-seg-track" id="settings-tabs" role="tablist">
+          <span class="lg-seg-thumb" aria-hidden="true"></span>
+          <button class="lg-seg-option active" type="button" role="tab" data-stab="mail" data-val="mail">邮箱配置</button>
+          <button class="lg-seg-option" type="button" role="tab" data-stab="llm" data-val="llm">AI 模型</button>
+          <button class="lg-seg-option" type="button" role="tab" data-stab="account" data-val="account">账号与数据</button>
         </div>
       </div>
 
@@ -666,7 +700,7 @@
           <div id="mail-test-result" class="test-result hidden"></div>
           <div class="modal-foot">
             <button id="btn-test-mail" type="button" class="btn btn-glass btn-sm">测试连接</button>
-            <button id="btn-save-mail" type="submit" class="btn btn-primary btn-sm">保存邮箱配置</button>
+            <button id="btn-save-mail" type="submit" class="btn btn-ink btn-sm">保存邮箱配置</button>
           </div>
         </form>
 
@@ -690,7 +724,7 @@
           <div id="llm-test-result" class="test-result hidden"></div>
           <div class="modal-foot">
             <button id="btn-test-llm" type="button" class="btn btn-glass btn-sm">测试模型</button>
-            <button id="btn-save-llm" type="submit" class="btn btn-primary btn-sm">保存模型配置</button>
+            <button id="btn-save-llm" type="submit" class="btn btn-ink btn-sm">保存模型配置</button>
           </div>
         </form>
 
@@ -701,12 +735,25 @@
             <div class="theme-picker">
               <button type="button" class="theme-option" data-set-theme="light">
                 <span class="theme-swatch swatch-light"></span>
-                <span>晴雾液态玻璃</span>
+                <span>晴雾钛银玻璃</span>
               </button>
               <button type="button" class="theme-option" data-set-theme="dark">
                 <span class="theme-swatch swatch-dark"></span>
-                <span>深邃极光玻璃</span>
+                <span>曜石石墨玻璃</span>
               </button>
+            </div>
+          </div>
+
+          <div class="settings-card glass-card">
+            <div class="settings-toggle-row">
+              <div class="settings-toggle-info">
+                <div class="card-title-sm" style="margin-bottom:4px;">轻量化模式（性能模式）</div>
+                <div class="settings-toggle-desc">关闭实时毛玻璃模糊与过渡动画，大幅降低 CPU/GPU 占用，适合办公本或集显设备。</div>
+              </div>
+              <label class="lite-switch" aria-label="轻量化模式开关">
+                <input id="settings-lite-toggle" type="checkbox">
+                <span class="lite-switch-track"></span>
+              </label>
             </div>
           </div>
 
@@ -723,7 +770,7 @@
               </label>
             </div>
             <div class="inline-end">
-              <button id="btn-change-pwd" type="submit" class="btn btn-primary btn-xs">更新密码</button>
+              <button id="btn-change-pwd" type="submit" class="btn btn-ink btn-xs">更新密码</button>
             </div>
           </form>
 
@@ -748,12 +795,12 @@
 
   <!-- Modal: Image Preview Lightbox -->
   <div id="modal-image" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="图片预览">
-    <div class="lightbox-card glass-surface">
+    <div class="lightbox-card lg-popover">
       <div class="modal-head">
         <span id="lightbox-title" class="modal-title">图片预览</span>
         <div class="lightbox-actions">
           <a id="lightbox-download" class="btn btn-glass btn-xs" href="#" download>下载原图</a>
-          <button class="icon-btn icon-btn-sm glass-pill" type="button" data-close-modal="modal-image" aria-label="关闭">
+          <button class="icon-btn icon-btn-sm" type="button" data-close-modal="modal-image" aria-label="关闭">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
@@ -766,7 +813,7 @@
 
   <!-- Modal: Confirm Dialog -->
   <div id="modal-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-    <div class="modal-card modal-card-sm glass-surface">
+    <div class="modal-card modal-card-sm lg-popover">
       <div class="modal-head">
         <h3 id="confirm-title" class="modal-title">确认操作</h3>
       </div>
@@ -780,127 +827,10 @@
     </div>
   </div>
 
-  <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="./liquid-glass-gl.js?v=20261225e" defer></script>
-  <script src="./bilal-lens.js?v=20261225e" defer></script>
-  <script src="./app.js?v=20261225e" defer></script>
-  <script src="./glass-ui.js?v=20261225e" defer></script>
-  <script>
-    (function () {
-      var opacityBtn = document.getElementById('btn-opacity-toggle');
-      var opacityPopover = document.getElementById('opacity-popover');
-      var opacitySlider = document.getElementById('opacity-slider');
-      var opacityBadge = document.getElementById('opacity-value-badge');
-
-      var radiusBtn = document.getElementById('btn-radius-toggle');
-      var radiusPopover = document.getElementById('radius-popover');
-      var radiusSlider = document.getElementById('radius-slider');
-      var radiusBadge = document.getElementById('radius-value-badge');
-
-      function closePopover(pop, btn) {
-        if (pop && !pop.classList.contains('hidden')) {
-          if (window.hideLiquidOverlay) window.hideLiquidOverlay(pop, false);
-          else pop.classList.add('hidden');
-          if (btn) btn.setAttribute('aria-expanded', 'false');
-        }
-      }
-
-      function closeAll() {
-        closePopover(opacityPopover, opacityBtn);
-        closePopover(radiusPopover, radiusBtn);
-      }
-
-      function applyOpacity(percent) {
-        var v = Math.max(0, Math.min(100, Math.round(Number(percent))));
-        if (Number.isNaN(v)) v = 45;
-        document.documentElement.style.setProperty('--glass-alpha', (v / 100).toFixed(2));
-        document.documentElement.style.setProperty('--glass-blur-px', Math.round(4 + v * 0.20) + 'px');
-        document.documentElement.setAttribute('data-low-opacity', v <= 30 ? 'true' : 'false');
-        if (opacitySlider) opacitySlider.value = String(v);
-        if (opacityBadge) opacityBadge.textContent = v + '%';
-        try { localStorage.setItem('mc_glass_opacity', String(v)); } catch (err) {}
-        window.dispatchEvent(new CustomEvent('mc:glass-change'));
-      }
-
-      function applyRadius(px) {
-        var v = Math.max(4, Math.min(32, Math.round(Number(px))));
-        if (Number.isNaN(v)) v = 18;
-        document.documentElement.style.setProperty('--radius-outer', v + 'px');
-        document.documentElement.style.setProperty('--radius-inner', Math.max(6, Math.round(v * 0.56)) + 'px');
-        document.documentElement.style.setProperty('--smooth-corners', String(v <= 8 ? 8 : v <= 18 ? 5.2 : 3.8));
-        if (radiusSlider) radiusSlider.value = String(v);
-        if (radiusBadge) radiusBadge.textContent = v + 'px';
-        try { localStorage.setItem('mc_glass_radius', String(v)); } catch (err) {}
-        window.dispatchEvent(new CustomEvent('mc:glass-change'));
-      }
-
-      if (opacityBtn && opacityPopover && opacitySlider) {
-        var initOpacity = 45;
-        try {
-          var savedOpacity = localStorage.getItem('mc_glass_opacity');
-          if (savedOpacity !== null && !Number.isNaN(Number(savedOpacity))) initOpacity = Number(savedOpacity);
-        } catch (err) {}
-        applyOpacity(initOpacity);
-
-        opacityBtn.addEventListener('click', function (e) {
-          e.stopPropagation();
-          closePopover(radiusPopover, radiusBtn);
-          if (opacityPopover.classList.contains('hidden')) {
-            opacityPopover.classList.remove('is-closing', 'hidden');
-            opacityBtn.setAttribute('aria-expanded', 'true');
-          } else {
-            closePopover(opacityPopover, opacityBtn);
-          }
-        });
-
-        opacityPopover.addEventListener('click', function (e) {
-          e.stopPropagation();
-          var preset = e.target && e.target.closest ? e.target.closest('[data-opacity]') : null;
-          if (preset) applyOpacity(preset.getAttribute('data-opacity'));
-        });
-
-        opacitySlider.addEventListener('input', function () {
-          applyOpacity(opacitySlider.value);
-        });
-      }
-
-      if (radiusBtn && radiusPopover && radiusSlider) {
-        var initRadius = 18;
-        try {
-          var savedRadius = localStorage.getItem('mc_glass_radius');
-          if (savedRadius !== null && !Number.isNaN(Number(savedRadius))) initRadius = Number(savedRadius);
-        } catch (err) {}
-        applyRadius(initRadius);
-
-        radiusBtn.addEventListener('click', function (e) {
-          e.stopPropagation();
-          closePopover(opacityPopover, opacityBtn);
-          if (radiusPopover.classList.contains('hidden')) {
-            radiusPopover.classList.remove('is-closing', 'hidden');
-            radiusBtn.setAttribute('aria-expanded', 'true');
-          } else {
-            closePopover(radiusPopover, radiusBtn);
-          }
-        });
-
-        radiusPopover.addEventListener('click', function (e) {
-          e.stopPropagation();
-          var preset = e.target && e.target.closest ? e.target.closest('[data-radius]') : null;
-          if (preset) applyRadius(preset.getAttribute('data-radius'));
-        });
-
-        radiusSlider.addEventListener('input', function () {
-          applyRadius(radiusSlider.value);
-        });
-      }
-
-      document.addEventListener('click', closeAll);
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') closeAll();
-      });
-    })();
-  </script>
+  <script src="./bilal-lens.js?v=20261225l" defer></script>
+  <script src="./liquid-interactions.js?v=20261225l" defer></script>
+  <script src="./app.js?v=20261225l" defer></script>
 </body>
 </html>

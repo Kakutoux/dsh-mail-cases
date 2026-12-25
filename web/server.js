@@ -19,7 +19,7 @@ import {
   buildClearSessionCookie,
   createRateLimiter,
 } from './auth.js'
-import { analyzeMail, testLlmConnection } from './llm.js'
+import { analyzeMail, testLlmConnection, chatWithCase } from './llm.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -62,6 +62,7 @@ const STATIC_ASSETS = new Map([
   ['/index.html', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
   ['/styles.css', { file: 'styles.css', mime: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', mime: 'text/javascript; charset=utf-8' }],
+  ['/liquid-interactions.js', { file: 'liquid-interactions.js', mime: 'text/javascript; charset=utf-8' }],
   ['/glass-ui.js', { file: 'glass-ui.js', mime: 'text/javascript; charset=utf-8' }],
   ['/bilal-lens.js', { file: 'bilal-lens.js', mime: 'text/javascript; charset=utf-8' }],
   ['/liquid-glass-gl.js', { file: 'liquid-glass-gl.js', mime: 'text/javascript; charset=utf-8' }],
@@ -698,6 +699,7 @@ function summaryPayload () {
     configured: !!(account && account.email && account.authCode),
     llmConfigured: isLlmConfigured(llmCfg),
     email: account ? account.email : '',
+    accountEmail: account ? account.email : '',
     scheduleTime: account ? account.scheduleTime : '08:30',
     unreadOnly: account ? Number(account.unreadOnly) === 1 : true,
     lastRunAt: account ? account.lastRunAt || '' : '',
@@ -1333,6 +1335,25 @@ async function handleMail (req, res, url, method) {
     return sendJson(res, 200, { ok: true })
   }
 
+  if (route === '/record/update' && method === 'POST') {
+    if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
+    const body = await readJson(req)
+    const id = Number(body.id)
+    const action = String(body.action || '').trim()
+    if (!id || !action) return sendJson(res, 400, { ok: false, error: '请填写「做了什么」' })
+    const nextStatus = body.status && STATUSES.includes(body.status) ? body.status : ''
+    const updated = store.updateRecord(id, {
+      action,
+      detail: String(body.detail || '').trim(),
+      nextStep: String(body.nextStep || '').trim(),
+      status: nextStatus,
+    })
+    if (!updated) return sendJson(res, 404, { ok: false, error: '记录不存在' })
+    const caseId = Number(body.caseId)
+    if (caseId && nextStatus) store.setState(caseId, nextStatus)
+    return sendJson(res, 200, { ok: true })
+  }
+
   if (route === '/record/delete' && method === 'POST') {
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
     const body = await readJson(req)
@@ -1340,6 +1361,35 @@ async function handleMail (req, res, url, method) {
     if (!id) return sendJson(res, 400, { ok: false, error: '缺少 id' })
     store.deleteRecord(id)
     return sendJson(res, 200, { ok: true })
+  }
+
+  if (route === '/chat' && method === 'POST') {
+    if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
+    const body = await readJson(req)
+    const caseId = Number(body.caseId)
+    const messages = Array.isArray(body.messages) ? body.messages : []
+    if (!caseId) return sendJson(res, 400, { ok: false, error: '缺少 caseId' })
+    if (!messages.length) return sendJson(res, 400, { ok: false, error: '请输入提问内容' })
+    const caseRow = store.getCase(caseId, true)
+    if (!caseRow) return sendJson(res, 404, { ok: false, error: 'Case 不存在' })
+    const llmCfg = getLlmConfig(store)
+    if (!isLlmConfigured(llmCfg)) {
+      return sendJson(res, 400, { ok: false, error: '请先在「系统设置 → AI 模型」中配置 API Key 与模型' })
+    }
+    try {
+      const reply = await chatWithCase(
+        llmCfg,
+        {
+          caseRow,
+          messages: store.messagesOfCase(caseId),
+          records: store.recordsOfCase(caseId),
+        },
+        messages,
+      )
+      return sendJson(res, 200, { ok: true, reply })
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: (err && err.message) || 'AI 对话失败' })
+    }
   }
 
   if (route === '/export' && method === 'GET') {
