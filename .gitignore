@@ -10,3 +10,6 @@ cases.db-shm
 files/
 *.tmp
 tmp/
+
+# 独立 Web 版本机数据（数据库、会话密钥、上传附件）
+web/data/

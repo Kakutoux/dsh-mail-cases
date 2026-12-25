@@ -71,6 +71,15 @@ test/smoke.mjs  冒烟测试：node test/smoke.mjs ./lib
 
 改了宿主代码后需要让插件重新加载（禁用再启用 bundle，或重启 DSH）；改了 `lib/client.js` 刷新页面即可。
 
+## 独立 Web 版
+
+`web/` 目录下是一个可直接在浏览器里使用的独立版本（不依赖 DSH，纯 Node.js 实现，零第三方依赖），支持手机/局域网访问、登录鉴权、OpenAI 兼容 LLM 配置，并可与 DSH 插件版共用同一个数据库。启动方式、环境变量与安全说明见 [web/README-WEB.md](web/README-WEB.md)。
+
+```powershell
+node web/server.js
+# 打开 http://localhost:3860
+```
+
 ## License
 
 MIT
