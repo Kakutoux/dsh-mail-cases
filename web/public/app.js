@@ -11,6 +11,7 @@
     doing: '处理中',
     waiting: '等待客户',
     done: '已完成',
+    muted: '已转交',
   };
   const SOURCE_LABEL = {
     email: '邮箱',
@@ -61,6 +62,9 @@
     rightCollapsed: false,
     aiHistoryByCase: new Map(),
     aiSending: false,
+    llmModel: '',
+    llmModels: [],
+    llmHasApiKey: false,
     segControls: {},
     statusSplitCtrl: null,
     pollTimer: null,
@@ -92,7 +96,7 @@
     'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'span', 'div',
     'table', 'thead', 'tbody', 'tr', 'th', 'td',
   ]);
-  const ALLOWED_STATUS_SET = new Set(['todo', 'doing', 'waiting', 'done']);
+  const ALLOWED_STATUS_SET = new Set(['todo', 'doing', 'waiting', 'done', 'muted']);
   const ALLOWED_SOURCE_SET = new Set(['email', 'wechat', 'qq', 'other']);
 
   function safeUrl (rawUrl) {
@@ -402,6 +406,8 @@
   function isOutgoingMessage (m) {
     if (!m) return false;
     if (m.direction === 'out') return true;
+    const mb = String(m.mailbox || '').trim();
+    if (mb && mb !== 'INBOX' && mb !== 'manual') return true;
     const myEmail = String(state.accountEmail || '').trim().toLowerCase();
     const fromAddr = String(m.fromAddr || '').trim().toLowerCase();
     return !!(myEmail && fromAddr && fromAddr === myEmail);
@@ -498,6 +504,11 @@
       hidePopoverSmooth(moreMenu);
       return true;
     }
+    const aiModelMenu = $('ai-model-menu');
+    if (aiModelMenu && !aiModelMenu.classList.contains('hidden') && !aiModelMenu.classList.contains('is-closing')) {
+      hidePopoverSmooth(aiModelMenu);
+      return true;
+    }
     return false;
   }
 
@@ -549,6 +560,10 @@
       ? '关联：' + (c.customer || '客户') + ' · ' + (c.title || '当前事项')
       : '关联当前事项上下文';
     renderAiMessages();
+    renderLlmModelUI();
+    if (!state.llmModels.length && state.summary && state.summary.llmConfigured) {
+      fetchLlmModels({ silent: true });
+    }
     if (window.LiquidUI && typeof window.LiquidUI.openGooeySurface === 'function') {
       window.LiquidUI.openGooeySurface(panel, $('btn-open-ai-panel'), { from: 'bottom' });
     } else {
@@ -610,9 +625,11 @@
     $('ai-chat-send').disabled = true;
     renderAiMessages();
     try {
+      const payload = { caseId, messages: history };
+      if (state.llmModel) payload.model = state.llmModel;
       const { ok, data } = await api('/mail/chat', {
         method: 'POST',
-        body: { caseId, messages: history },
+        body: payload,
       });
       if (ok && data && data.ok) {
         history.push({ role: 'assistant', content: data.reply || '（无回复内容）' });
@@ -813,6 +830,9 @@
     } else {
       mountModalButtons();
     }
+    if (val === 'llm' && state.llmHasApiKey && !state.llmModels.length) {
+      fetchLlmModels({ silent: true });
+    }
   }
 
   async function checkAuth () {
@@ -834,6 +854,10 @@
     state.summary = summary;
     if (summary.accountEmail || summary.email) {
       state.accountEmail = summary.accountEmail || summary.email || '';
+    }
+    if (typeof summary.llmModel === 'string' && summary.llmModel) {
+      state.llmModel = summary.llmModel;
+      renderLlmModelUI();
     }
     const pill = $('sync-status-pill');
     const textEl = $('sync-text');
@@ -1075,18 +1099,26 @@
 
     // More dropdown menu (preserves append, complete/reopen, restore, soft/hard delete)
     const isDeleted = !!c.deletedAt;
-    const isDone = !!c.archivedAt || c.status === 'done';
+    const isMuted = c.status === 'muted';
+    const isDone = (!!c.archivedAt || c.status === 'done') && !isMuted;
     const moreMenu = $('detail-more-menu');
     if (moreMenu) {
       if (isDeleted) {
         moreMenu.innerHTML =
           '<button type="button" class="dropdown-item" data-case-action="restore">恢复事项</button>' +
           '<button type="button" class="dropdown-item danger" data-case-action="hard-delete">彻底删除</button>';
+      } else if (isMuted) {
+        moreMenu.innerHTML =
+          '<button type="button" class="dropdown-item" data-case-action="append">追加消息 / 截图</button>' +
+          '<button type="button" class="dropdown-item" data-case-action="reopen">恢复追踪</button>' +
+          '<div class="dropdown-divider"></div>' +
+          '<button type="button" class="dropdown-item danger" data-case-action="soft-delete">移入回收站</button>';
       } else {
         moreMenu.innerHTML =
           '<button type="button" class="dropdown-item" data-case-action="append">追加消息 / 截图</button>' +
           '<button type="button" class="dropdown-item" data-case-action="' + (isDone ? 'reopen' : 'complete') + '">' +
           (isDone ? '重新打开' : '标记完成') + '</button>' +
+          (!isDone ? '<button type="button" class="dropdown-item" data-case-action="mute">停止追踪 / 已转交</button>' : '') +
           '<div class="dropdown-divider"></div>' +
           '<button type="button" class="dropdown-item danger" data-case-action="soft-delete">移入回收站</button>';
       }
@@ -1125,9 +1157,9 @@
 
     // Merge messages + internal records chronologically (oldest -> newest)
     const items = [];
-    msgs.forEach((m) => items.push({ type: 'msg', time: new Date(m.receivedAt || 0).getTime() || 0, data: m }));
-    recs.forEach((r) => items.push({ type: 'rec', time: new Date(r.at || 0).getTime() || 0, data: r }));
-    items.sort((a, b) => a.time - b.time);
+    msgs.forEach((m, idx) => items.push({ type: 'msg', time: new Date(m.receivedAt || 0).getTime() || 0, seq: idx, data: m }));
+    recs.forEach((r, idx) => items.push({ type: 'rec', time: new Date(r.at || 0).getTime() || 0, seq: msgs.length + idx, data: r }));
+    items.sort((a, b) => a.time - b.time || a.seq - b.seq);
 
     if (!items.length) {
       listEl.innerHTML = '<div class="stream-empty-pill">暂无往来消息或跟进记录</div>';
@@ -1199,9 +1231,15 @@
             ICON_CLIP + '<span>' + escapeHtml(a.name || '附件') + '</span></a>';
         }).join('') + '</div>';
       } else if (mailNames.length) {
-        attHtml = '<div class="bubble-att-row">' + mailNames.map((n) =>
-          '<span class="attach-chip attach-chip-static">' + ICON_CLIP + '<span>' + escapeHtml(n) + '</span></span>'
-        ).join('') + '</div>';
+        const visibleCount = 3;
+        const hasExtra = mailNames.length > visibleCount;
+        const chipsHtml = mailNames.map((n, idx) =>
+          '<span class="attach-chip attach-chip-static' + (idx >= visibleCount ? ' attach-extra hidden' : '') + '">' + ICON_CLIP + '<span>' + escapeHtml(n) + '</span></span>'
+        ).join('');
+        const toggleHtml = hasExtra
+          ? '<button type="button" class="attach-chip attach-toggle-btn" data-toggle-atts="' + (mailNames.length - visibleCount) + '">+其余 ' + (mailNames.length - visibleCount) + ' 个附件</button>'
+          : '';
+        attHtml = '<div class="bubble-att-row">' + chipsHtml + toggleHtml + '</div>';
       }
 
       const warnHtml = m.analysisState === 'failed'
@@ -1370,22 +1408,148 @@
         $('set-auth-code').placeholder = data.hasAuthCode
           ? ('已保存：' + (data.authCodeMasked || '****') + '（留空保持不变）')
           : '请输入客户端授权码';
-        $('set-sync-days').value = data.syncDays || 30;
+        $('set-sync-days').value = data.syncDays || 14;
         $('set-schedule-time').value = data.scheduleTime || '08:30';
-        $('set-unread-only').checked = data.unreadOnly !== false;
+        if ($('set-internal-domains')) $('set-internal-domains').value = data.internalDomains || '';
         if (data.llm) applyLlmFields(data.llm);
       }
     } catch {}
+  }
+
+  function renderLlmModelUI () {
+    const current = state.llmModel || ($('set-llm-model') ? $('set-llm-model').value.trim() : '');
+    const labelEl = $('ai-model-label');
+    if (labelEl) {
+      labelEl.textContent = current || '选择模型';
+    }
+    const chipsEl = $('llm-model-chips');
+    if (chipsEl) {
+      if (!state.llmModels.length) {
+        chipsEl.innerHTML = '';
+        chipsEl.classList.add('hidden');
+      } else {
+        const inputVal = $('set-llm-model') ? $('set-llm-model').value.trim() : current;
+        chipsEl.innerHTML = state.llmModels.map((m) =>
+          '<button type="button" class="llm-model-chip' + (m === inputVal ? ' active' : '') + '" data-pick-model="' + escapeHtml(m) + '">' + escapeHtml(m) + '</button>'
+        ).join('');
+        chipsEl.classList.remove('hidden');
+      }
+    }
+    const menuEl = $('ai-model-menu');
+    if (menuEl) {
+      const items = state.llmModels.map((m) =>
+        '<button type="button" class="dropdown-item' + (m === current ? ' is-selected' : '') + '" data-ai-select-model="' + escapeHtml(m) + '">' +
+        '<span>' + escapeHtml(m) + '</span>' +
+        (m === current ? '<span class="model-check">✓</span>' : '') +
+        '</button>'
+      ).join('');
+      const emptyHint = !state.llmModels.length
+        ? '<div class="dropdown-item" style="pointer-events:none;opacity:0.65;">暂未获取到模型列表</div>'
+        : '';
+      Array.from(menuEl.children).forEach((child) => {
+        if (
+          child.classList.contains('bilal-popup-surface-canvas') ||
+          child.classList.contains('dd-glide-pill') ||
+          child.hasAttribute('data-glass-hold') ||
+          child.hasAttribute('data-glass-card-shadow')
+        ) {
+          return;
+        }
+        child.remove();
+      });
+      menuEl.insertAdjacentHTML(
+        'beforeend',
+        items + emptyHint +
+        '<div class="dropdown-divider"></div>' +
+        '<button type="button" class="dropdown-item" data-ai-refresh-models="1">刷新模型列表</button>'
+      );
+      if (!menuEl.classList.contains('hidden')) {
+        const btn = $('btn-ai-model');
+        if (btn && btn._lgGooey && typeof btn._lgGooey.refresh === 'function') {
+          btn._lgGooey.refresh();
+        }
+      }
+    }
+  }
+
+  let fetchingModels = false;
+  async function fetchLlmModels (opts = {}) {
+    if (fetchingModels) return;
+    const baseUrl = opts.baseUrl !== undefined ? String(opts.baseUrl).trim() : ($('set-llm-base') ? $('set-llm-base').value.trim() : '');
+    const apiKey = opts.apiKey !== undefined ? String(opts.apiKey).trim() : ($('set-llm-key') ? $('set-llm-key').value.trim() : '');
+    const silent = !!opts.silent;
+    const btn = $('btn-fetch-models');
+    if (btn) btn.disabled = true;
+    fetchingModels = true;
+    try {
+      const body = {};
+      if (baseUrl) body.baseUrl = baseUrl;
+      if (apiKey) body.apiKey = apiKey;
+      const { ok, data } = await api('/mail/llm/models', { method: 'POST', body });
+      if (ok && data && data.ok && Array.isArray(data.models) && data.models.length) {
+        state.llmModels = data.models;
+        const modelInput = $('set-llm-model');
+        if (modelInput && !modelInput.value.trim()) {
+          modelInput.value = data.models[0];
+        }
+        if (!state.llmModel) {
+          state.llmModel = data.models[0];
+        }
+        renderLlmModelUI();
+        if (!silent) {
+          toast('已获取 ' + data.models.length + ' 个可用模型', 'ok');
+          if ($('llm-test-result')) {
+            showTestResult('llm-test-result', true, '已获取 ' + data.models.length + ' 个可用模型，请在上方点选后保存。');
+          }
+        }
+      } else if (!silent) {
+        const msg = (data && data.error) || '未获取到模型列表';
+        toast(msg, 'warn');
+        if ($('llm-test-result')) showTestResult('llm-test-result', false, msg);
+      }
+    } catch (err) {
+      if (!silent) {
+        toast('获取模型列表失败：' + (err.message || err), 'error');
+      }
+    } finally {
+      fetchingModels = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function selectAiModel (modelName) {
+    const next = String(modelName || '').trim();
+    if (!next) return;
+    state.llmModel = next;
+    if ($('set-llm-model')) $('set-llm-model').value = next;
+    renderLlmModelUI();
+    try {
+      const { ok, data } = await api('/mail/settings', {
+        method: 'POST',
+        body: { llm: { model: next } },
+      });
+      if (ok && data && data.ok !== false) {
+        toast('已切换模型：' + next, 'ok');
+      } else {
+        toast((data && data.error) || '保存模型切换失败', 'error');
+      }
+    } catch (err) {
+      toast('保存模型切换失败：' + (err.message || err), 'error');
+    }
   }
 
   function applyLlmFields (llm) {
     if (!llm) return;
     $('set-llm-base').value = llm.baseUrl || llm.apiBase || '';
     $('set-llm-key').value = '';
-    $('set-llm-key').placeholder = (llm.hasApiKey || llm.hasKey)
+    const hasKey = !!(llm.hasApiKey || llm.hasKey);
+    state.llmHasApiKey = hasKey;
+    $('set-llm-key').placeholder = hasKey
       ? ('已保存：' + (llm.apiKeyMasked || '****') + '（留空保持不变）')
       : 'sk-…';
     $('set-llm-model').value = llm.model || '';
+    if (llm.model) state.llmModel = llm.model;
+    renderLlmModelUI();
   }
 
   function showTestResult (id, ok, text) {
@@ -1706,6 +1870,47 @@
       });
     }
     if ($('btn-ai-close')) $('btn-ai-close').addEventListener('click', closeAiPanel);
+    if ($('btn-ai-model')) {
+      $('btn-ai-model').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const menu = $('ai-model-menu');
+        if (!menu) return;
+        renderLlmModelUI();
+        if (window.LiquidUI && typeof window.LiquidUI.attachMenuHoverGlide === 'function') {
+          window.LiquidUI.attachMenuHoverGlide(menu, '.dropdown-item');
+        }
+        if (window.LiquidUI && typeof window.LiquidUI.toggleGooeyPopover === 'function') {
+          window.LiquidUI.toggleGooeyPopover(menu, $('btn-ai-model'), { from: 'bottom' });
+        } else if (menu.classList.contains('hidden')) {
+          menu.classList.remove('is-closing', 'hidden');
+        } else {
+          hidePopoverSmooth(menu);
+        }
+        if (!state.llmModels.length && state.summary && state.summary.llmConfigured) {
+          await fetchLlmModels({ silent: true });
+        }
+      });
+    }
+    if ($('ai-model-menu')) {
+      $('ai-model-menu').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const pickBtn = e.target.closest('[data-ai-select-model]');
+        if (pickBtn) {
+          hidePopoverSmooth($('ai-model-menu'));
+          await selectAiModel(pickBtn.getAttribute('data-ai-select-model'));
+          return;
+        }
+        if (e.target.closest('[data-ai-refresh-models]')) {
+          await fetchLlmModels({ silent: false });
+        }
+      });
+      document.addEventListener('click', () => {
+        const menu = $('ai-model-menu');
+        if (menu && !menu.classList.contains('hidden') && !menu.classList.contains('is-closing')) {
+          hidePopoverSmooth(menu);
+        }
+      });
+    }
     if ($('btn-ai-clear')) {
       $('btn-ai-clear').addEventListener('click', () => {
         if (state.selectedId) state.aiHistoryByCase.set(state.selectedId, []);
@@ -1793,6 +1998,18 @@
 
     // Messages actions delegation
     $('messages-list').addEventListener('click', async (e) => {
+      const toggleAttBtn = e.target.closest('[data-toggle-atts]');
+      if (toggleAttBtn) {
+        const row = toggleAttBtn.closest('.bubble-att-row');
+        if (!row) return;
+        const expanded = toggleAttBtn.getAttribute('data-expanded') === '1';
+        const nextExpanded = !expanded;
+        toggleAttBtn.setAttribute('data-expanded', nextExpanded ? '1' : '0');
+        row.querySelectorAll('.attach-extra').forEach((el) => el.classList.toggle('hidden', !nextExpanded));
+        const extraCount = Number(toggleAttBtn.getAttribute('data-toggle-atts') || 0);
+        toggleAttBtn.textContent = nextExpanded ? '收起' : ('+其余 ' + extraCount + ' 个附件');
+        return;
+      }
       const previewBtn = e.target.closest('[data-preview-url]');
       if (previewBtn) {
         const url = previewBtn.getAttribute('data-preview-url');
@@ -1892,6 +2109,17 @@
         if (ok && data && data.ok) {
           toast(done ? '已标记完成' : '已重新打开', 'ok');
           await Promise.all([loadSummary(), loadCases(true), loadCaseDetail(state.selectedId, true)]);
+        }
+      } else if (action === 'mute') {
+        const { ok, data } = await api('/mail/case/state', {
+          method: 'POST',
+          body: { id: state.selectedId, status: 'muted' },
+        });
+        if (ok && data && data.ok) {
+          toast('已停止追踪 / 标记为已转交', 'ok');
+          await Promise.all([loadSummary(), loadCases(true), loadCaseDetail(state.selectedId, true)]);
+        } else {
+          toast((data && data.error) || '操作失败', 'error');
         }
       } else if (action === 'restore') {
         const { ok, data } = await api('/mail/case/restore', {
@@ -2164,9 +2392,9 @@
         imapHost: $('set-imap-host').value.trim(),
         imapPort: Number($('set-imap-port').value) || 993,
         email: $('set-email').value.trim(),
-        syncDays: Number($('set-sync-days').value) || 30,
+        syncDays: Number($('set-sync-days').value) || 14,
         scheduleTime: $('set-schedule-time').value || '08:30',
-        unreadOnly: $('set-unread-only').checked,
+        internalDomains: $('set-internal-domains') ? $('set-internal-domains').value.trim() : '',
       };
       const code = $('set-auth-code').value.trim();
       if (code) body.authCode = code;
@@ -2204,6 +2432,31 @@
         btn.disabled = false;
       }
     });
+
+    // Fetch & select LLM models in Settings
+    if ($('btn-fetch-models')) {
+      $('btn-fetch-models').addEventListener('click', () => fetchLlmModels({ silent: false }));
+    }
+    if ($('set-llm-key')) {
+      $('set-llm-key').addEventListener('change', () => {
+        const key = $('set-llm-key').value.trim();
+        const baseUrl = $('set-llm-base').value.trim();
+        if (key && baseUrl) fetchLlmModels({ baseUrl, apiKey: key, silent: false });
+      });
+    }
+    if ($('set-llm-model')) {
+      $('set-llm-model').addEventListener('input', () => renderLlmModelUI());
+    }
+    if ($('llm-model-chips')) {
+      $('llm-model-chips').addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-pick-model]');
+        if (!chip) return;
+        const model = chip.getAttribute('data-pick-model');
+        if ($('set-llm-model')) $('set-llm-model').value = model;
+        state.llmModel = model;
+        renderLlmModelUI();
+      });
+    }
 
     // Save LLM Settings (saves via /mail/settings -> llm patch)
     $('settings-llm-form').addEventListener('submit', async (e) => {
@@ -2268,6 +2521,25 @@
         toast((data && data.error) || '修改密码失败', 'error');
       }
     });
+
+    // Re-clean historical email bodies
+    if ($('btn-reclean-bodies')) {
+      $('btn-reclean-bodies').addEventListener('click', async () => {
+        const btn = $('btn-reclean-bodies');
+        btn.disabled = true;
+        try {
+          const { ok, data } = await api('/mail/messages/reclean', { method: 'POST', body: {} });
+          if (ok && data && data.ok !== false) {
+            toast('清洗完成：正文更新 ' + (data.updated || 0) + ' 封，清理内联附件 ' + (data.attachUpdated || 0) + ' 封', 'ok');
+            if (state.selectedId) await loadCaseDetail(state.selectedId, true);
+          } else {
+            toast((data && data.error) || '清洗失败', 'error');
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
 
     // Seed Demo Data
     $('btn-seed-demo').addEventListener('click', async () => {

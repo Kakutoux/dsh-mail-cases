@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 
 import { ImapConnection, ImapError } from '../lib/imap.js'
 import { parseMessage, parseHeaders, decodeWords } from '../lib/mime.js'
+import { evaluateMessage, parseDomains, normalizeSubject } from '../lib/sync-policy.js'
+import { cleanEmailBody, filterAttachNames } from '../lib/clean-body.js'
 import { WebStore, STATUSES, todayString } from './db.js'
 import {
   hashPassword,
@@ -23,7 +25,7 @@ import {
   loadOrCreateSecretKey,
   maskSecret,
 } from './auth.js'
-import { analyzeMail, testLlmConnection, chatWithCase } from './llm.js'
+import { analyzeMail, testLlmConnection, listLlmModels, chatWithCase } from './llm.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -69,6 +71,9 @@ const MAIL_EMAIL = String(process.env.MAIL_EMAIL || '').trim()
 const MAIL_AUTH_CODE = String(process.env.MAIL_AUTH_CODE || '').trim()
 const MAIL_IMAP_HOST = String(process.env.MAIL_IMAP_HOST || '').trim()
 const MAIL_IMAP_PORT = Number(process.env.MAIL_IMAP_PORT) || 0
+const MAIL_SENT_MAILBOX = String(process.env.MAIL_SENT_MAILBOX || '').trim()
+const INTERNAL_DOMAINS = String(process.env.INTERNAL_DOMAINS || '').trim()
+const SYNC_LOOKBACK_DAYS = Math.max(1, Math.min(365, Number(process.env.SYNC_LOOKBACK_DAYS) || 14))
 
 // 当数据库 llm_config 中未配置 apiKey 时，回退使用以下环境变量
 const LLM_BASE_URL = String(process.env.LLM_BASE_URL || '').trim()
@@ -81,8 +86,6 @@ const SESSION_TTL_REMEMBER_SEC = 30 * 24 * 3600 // 30 天
 
 const MAX_PER_RUN = 60
 const ANALYZE_PER_RUN = 30
-const FIRST_RUN_DAYS = 7
-const MANUAL_LOOKBACK_HOURS = 26
 const MAX_UPLOAD = 12 * 1024 * 1024
 const TICK_INTERVAL_MS = 60_000
 const PRUNE_INTERVAL_MS = 30 * 60_000
@@ -227,16 +230,6 @@ function shortDate (date) {
   )
 }
 
-function normalizeSubject (subject) {
-  return String(subject || '')
-    .replace(/^\s*((re|fw|fwd|aw|sv)\s*[:：]\s*)+/gi, '')
-    .replace(/^\s*(答复|回复|转发)\s*[:：]\s*/g, '')
-    .replace(/\[[^\]]{0,30}\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase()
-}
-
 function summarizeSubject (subject, max = 42) {
   const clean = String(subject || '')
     .replace(/^\s*((re|fw|fwd|aw|sv)\s*[:：]\s*)+/gi, '')
@@ -270,7 +263,7 @@ function atTime (base, hhmm) {
 }
 
 function statusLabel (status) {
-  return { todo: '未开始', doing: '处理中', waiting: '等待客户', done: '已完成' }[status] || String(status || '')
+  return { todo: '未开始', doing: '处理中', waiting: '等待客户', done: '已完成', muted: '已转交 / 停止追踪' }[status] || String(status || '')
 }
 
 function sourceLabel (source) {
@@ -368,6 +361,8 @@ function getAccountConfig (store) {
     authCode: String(dbAcc.authCode || MAIL_AUTH_CODE || '').trim(),
     imapHost: String(dbAcc.imapHost || MAIL_IMAP_HOST || 'imap.qiye.163.com').trim(),
     imapPort: Number(dbAcc.imapPort || MAIL_IMAP_PORT || 993),
+    syncDays: Math.max(1, Math.min(365, Number(dbAcc.syncDays) || SYNC_LOOKBACK_DAYS || 14)),
+    internalDomains: String(dbAcc.internalDomains || INTERNAL_DOMAINS || '').trim(),
   }
 }
 
@@ -442,28 +437,6 @@ function isLlmConfigured (cfg) {
 
 // ---------- 同步窗口与 AI 分析 ----------
 
-function computeWindow (account, mode, now, forceDays) {
-  if (forceDays > 0) return { from: new Date(now.getTime() - forceDays * 86400000), to: now }
-  const last = account.lastRunAt ? new Date(account.lastRunAt) : null
-  const floor = new Date(now.getTime() - Math.max(1, Number(account.syncDays) || 30) * 86400000)
-
-  if (mode === 'scheduled') {
-    const anchor = atTime(now, account.scheduleTime)
-    let from = new Date(anchor.getTime() - 86400000)
-    if (last && last < from) from = last
-    if (from < floor) from = floor
-    return { from, to: now }
-  }
-  if (!last) {
-    const days = Math.min(FIRST_RUN_DAYS, Math.max(1, Number(account.syncDays) || 30))
-    return { from: new Date(now.getTime() - days * 86400000), to: now }
-  }
-  const lookback = new Date(now.getTime() - MANUAL_LOOKBACK_HOURS * 3600000)
-  let from = last < lookback ? last : lookback
-  if (from < floor) from = floor
-  return { from, to: now }
-}
-
 async function analyzeOne (messageId, options = {}) {
   const store = state.store
   const mail = store.messageForAnalysis(messageId)
@@ -531,9 +504,16 @@ async function runOnce (mode = 'manual', options = {}) {
 
   const now = new Date()
   const forceDays = Math.max(0, Math.min(365, Number(options.days) || 0))
-  const window = computeWindow(account, mode, now, forceDays)
-  run.window = { from: window.from.toISOString(), to: window.to.toISOString() }
+  const lookbackDays = forceDays > 0 ? forceDays : Math.max(1, Number(account.syncDays) || SYNC_LOOKBACK_DAYS || 14)
+  const sinceDate = new Date(now.getTime() - lookbackDays * 86400000)
+  run.window = { from: sinceDate.toISOString(), to: now.toISOString(), lookbackDays }
   run.mode = forceDays > 0 ? 'catchup' : mode
+
+  const internalDomains = parseDomains(account.internalDomains)
+  const ignoredSets = store.getIgnoredSets()
+  const knownIds = store.knownMessageIds()
+  let analyzedThisRun = 0
+  run.sentMerged = 0
 
   let conn = null
   try {
@@ -545,70 +525,7 @@ async function runOnce (mode = 'manual', options = {}) {
     await conn.identify()
     await conn.login(account.email, account.authCode)
 
-    run.phase = '打开收件箱'
-    const box = await conn.select('INBOX')
-
-    const sameUidValidity = String(account.uidValidity || '') === String(box.uidValidity || '')
-    const knownUids = sameUidValidity ? store.knownUids('INBOX', box.uidValidity) : new Set()
-    const knownIds = store.knownMessageIds()
-
-    run.phase = '搜索邮件'
-    const uids = await conn.searchSince(new Date(window.from.getTime() - 86400000), { unseen: false })
-
-    run.phase = '读取邮件头'
-    const headers = await conn.fetchHeaders(uids)
-    const inWindow = headers.filter((h) => h.receivedAt >= window.from && h.receivedAt < window.to)
-
-    const unreadOnly = Number(account.unreadOnly) === 1
-    const candidates = []
-    for (const header of inWindow) {
-      if (knownUids.has(header.uid)) {
-        run.skipped++
-        continue
-      }
-      const head = parseHeaders(header.rawHeaders ? header.rawHeaders.toString('utf8') : '')
-      const messageId = String(head['message-id'] || '')
-        .trim()
-        .replace(/^<|>$/g, '')
-      if (messageId && knownIds.has(messageId.toLowerCase())) {
-        run.skipped++
-        continue
-      }
-
-      const senderAddr = addressOf(head.from)
-      const seen = (header.flags || []).some((flag) => flag.toLowerCase() === '\\seen')
-      if (unreadOnly && seen) {
-        const subject = decodeWords(String(head.subject || ''))
-        const threadKey = normalizeSubject(subject)
-        let known = null
-        for (const ref of [head['in-reply-to'], ...String(head.references || '').split(/\s+/)]) {
-          const clean = String(ref || '')
-            .trim()
-            .replace(/^<|>$/g, '')
-          if (!clean) continue
-          const hit = store.findByMessageId(clean)
-          if (hit) {
-            known = hit
-            break
-          }
-        }
-        if (!known && threadKey) known = store.findOpenCaseByThread(threadKey, senderAddr)
-        if (!known) {
-          run.skipped++
-          continue
-        }
-      }
-
-      candidates.push({ ...header, messageId, head, seen })
-    }
-
-    candidates.sort((a, b) => a.receivedAt - b.receivedAt)
-    run.total = candidates.length
-    run.steps = Math.min(candidates.length, MAX_PER_RUN)
-    const limited = candidates.slice(0, MAX_PER_RUN)
-    let analyzedThisRun = 0
-
-    const reopen = async () => {
+    const reopenBox = async (mailbox) => {
       try {
         if (conn) conn.close()
       } catch {
@@ -618,45 +535,148 @@ async function runOnce (mode = 'manual', options = {}) {
       await conn.connect()
       await conn.identify()
       await conn.login(account.email, account.authCode)
-      await conn.select('INBOX')
+      return await conn.select(mailbox)
     }
 
-    const fetchBodySafe = async (uid) => {
+    const fetchBodySafe = async (mailbox, uid) => {
       try {
         await conn.command('NOOP')
         return await conn.fetchBody(uid)
       } catch {
         run.phase = '重新连接邮箱'
-        await reopen()
+        await reopenBox(mailbox)
         return await conn.fetchBody(uid)
       }
     }
 
-    for (const candidate of limited) {
+    const computeSafeLastUid = (prevLastUid, incrementalUids, unprocessedIncrementalUids) => {
+      let next = prevLastUid
+      if (!incrementalUids.length) return next
+      if (!unprocessedIncrementalUids.length) {
+        return Math.max(next, incrementalUids[incrementalUids.length - 1])
+      }
+      const minUnprocessed = Math.min(...unprocessedIncrementalUids)
+      for (const u of incrementalUids) {
+        if (u < minUnprocessed && u > next) next = u
+      }
+      return next
+    }
+
+    // ---------- 阶段 A：扫描 INBOX ----------
+    run.phase = '打开收件箱'
+    const inbox = await conn.select('INBOX')
+    const inboxState = store.getSyncState('INBOX')
+    const sameInboxValidity = String(inboxState.uidValidity || account.uidValidity || '') === String(inbox.uidValidity || '')
+    const prevInboxLastUid = sameInboxValidity ? inboxState.lastUid : 0
+    const isInboxFullLookback = !sameInboxValidity || prevInboxLastUid <= 0 || forceDays > 0
+    const knownInboxUids = sameInboxValidity ? store.knownUids('INBOX', inbox.uidValidity) : new Set()
+
+    run.phase = '搜索收件箱'
+    let inboxIncrementalUids = []
+    let inboxFlaggedUids = []
+    if (isInboxFullLookback) {
+      inboxIncrementalUids = await conn.searchSince(sinceDate)
+    } else {
+      inboxIncrementalUids = await conn.searchUidGreaterThan(prevInboxLastUid)
+      try {
+        inboxFlaggedUids = await conn.searchFlagged()
+      } catch (err) {
+        log('搜索标星邮件失败（忽略）：', err && err.message)
+      }
+    }
+    const inboxIncrementalSet = new Set(inboxIncrementalUids)
+    const inboxUidUnion = Array.from(new Set([...inboxIncrementalUids, ...inboxFlaggedUids])).sort((a, b) => a - b)
+
+    run.phase = '读取收件箱邮件头'
+    const inboxHeaders = inboxUidUnion.length ? await conn.fetchHeaders(inboxUidUnion) : []
+    const inboxCandidates = []
+    for (const header of inboxHeaders) {
+      if (knownInboxUids.has(header.uid)) {
+        run.skipped++
+        continue
+      }
+      const head = parseHeaders(header.rawHeaders ? header.rawHeaders.toString('utf8') : '')
+      const messageId = String(head['message-id'] || '').trim().replace(/^<|>$/g, '')
+      if (messageId && knownIds.has(messageId.toLowerCase())) {
+        run.skipped++
+        continue
+      }
+      const subject = decodeWords(String(head.subject || ''))
+      const fromAddr = decodeWords(String(head.from || ''))
+      const toAddrs = decodeWords(String(head.to || ''))
+      const ccAddrs = decodeWords(String(head.cc || ''))
+      const decision = evaluateMessage({
+        isSent: false,
+        flags: header.flags || [],
+        fromAddr,
+        toAddrs,
+        ccAddrs,
+        messageId,
+        inReplyTo: head['in-reply-to'] || '',
+        references: head.references || '',
+        subject,
+        myEmail: account.email,
+        internalDomains,
+        store,
+        ignoredSets,
+      })
+      if (decision.action === 'skip') {
+        run.skipped++
+        continue
+      }
+      inboxCandidates.push({ ...header, messageId, head, decision })
+    }
+
+    inboxCandidates.sort((a, b) => a.receivedAt - b.receivedAt)
+    const limitedInbox = inboxCandidates.slice(0, MAX_PER_RUN)
+    const overflowInboxUids = inboxCandidates
+      .slice(MAX_PER_RUN)
+      .filter((c) => inboxIncrementalSet.has(c.uid))
+      .map((c) => c.uid)
+
+    run.total = inboxCandidates.length
+    run.steps = limitedInbox.length
+
+    for (const candidate of limitedInbox) {
       run.done = run.created + run.merged
-      run.phase = '读取第 ' + (run.done + 1) + '/' + limited.length + ' 封'
-      const raw = await fetchBodySafe(candidate.uid)
+      run.phase = '读取第 ' + (run.done + 1) + '/' + limitedInbox.length + ' 封'
+      const raw = await fetchBodySafe('INBOX', candidate.uid)
       const parsed = parseMessage(raw)
       const receivedAt = candidate.receivedAt
-      const subject = parsed.subject || String((candidate.head && candidate.head.subject) || '').trim()
-      const threadKey = normalizeSubject(subject)
-
-      let caseRow = null
-      const refs = [parsed.inReplyTo, ...(parsed.references || [])].filter(Boolean)
-      for (const ref of refs) {
-        const hit = store.findByMessageId(ref)
-        if (hit && hit.caseId) {
-          caseRow = store.getCase(hit.caseId)
-          if (caseRow) break
-        }
+      const subject = parsed.subject || decodeWords(String((candidate.head && candidate.head.subject) || '')).trim()
+      const finalMsgId = parsed.messageId || candidate.messageId
+      if (finalMsgId && knownIds.has(finalMsgId.toLowerCase())) {
+        run.skipped++
+        continue
       }
-      if (!caseRow) caseRow = store.findOpenCaseByThread(threadKey, parsed.fromAddr)
 
+      const finalDecision = evaluateMessage({
+        isSent: false,
+        flags: candidate.flags || [],
+        fromAddr: parsed.fromAddr || String((candidate.head && candidate.head.from) || ''),
+        toAddrs: parsed.toAddrs || String((candidate.head && candidate.head.to) || ''),
+        ccAddrs: parsed.ccAddrs || String((candidate.head && candidate.head.cc) || ''),
+        messageId: finalMsgId,
+        inReplyTo: parsed.inReplyTo || String((candidate.head && candidate.head['in-reply-to']) || ''),
+        references: parsed.references && parsed.references.length ? parsed.references : String((candidate.head && candidate.head.references) || ''),
+        subject,
+        myEmail: account.email,
+        internalDomains,
+        store,
+        ignoredSets,
+      })
+
+      if (finalDecision.action === 'skip') {
+        run.skipped++
+        continue
+      }
+
+      const threadKey = finalDecision.threadKey || normalizeSubject(subject)
       const baseMessage = {
         mailbox: 'INBOX',
         uid: candidate.uid,
-        uidValidity: box.uidValidity,
-        messageId: parsed.messageId || candidate.messageId,
+        uidValidity: inbox.uidValidity,
+        messageId: finalMsgId,
         subject,
         fromName: parsed.fromName,
         fromAddr: parsed.fromAddr,
@@ -669,14 +689,19 @@ async function runOnce (mode = 'manual', options = {}) {
         attachNames: parsed.attachments.map((a) => a.name),
       }
 
-      let targetCaseId = caseRow ? caseRow.id : 0
+      let targetCaseId = finalDecision.caseRow ? finalDecision.caseRow.id : 0
       let insertedMessageId = 0
 
-      if (caseRow) {
+      if (finalDecision.action === 'merge' && finalDecision.caseRow) {
+        const caseRow = finalDecision.caseRow
         insertedMessageId = store.insertMessage({ ...baseMessage, caseId: caseRow.id })
+        if (!insertedMessageId) {
+          run.skipped++
+          continue
+        }
         store.touchCase(caseRow.id, { activityAt: receivedAt.toISOString(), addMessages: 1 })
         const manualAt = store.latestManualAt(caseRow.id)
-        const late = !!candidate.seen && (forceDays > 0 || (!!manualAt && receivedAt.toISOString() < manualAt))
+        const late = forceDays > 0 || (!!manualAt && receivedAt.toISOString() < manualAt)
         const reopened = late ? null : store.reopenOnReply(caseRow.id)
         store.addRecord(caseRow.id, {
           kind: 'email',
@@ -693,12 +718,12 @@ async function runOnce (mode = 'manual', options = {}) {
             at: receivedAt.toISOString(),
             status: 'todo',
             action: '自动改回「未开始」',
-            detail: '客户回了新邮件，原来是「' + (reopened.from === 'waiting' ? '等待客户' : '已完成') + '」',
+            detail: '客户回了新邮件，原来是「等待客户」',
           })
           run.reopened = (run.reopened || 0) + 1
         }
         run.merged++
-      } else {
+      } else if (finalDecision.action === 'create') {
         const title = shortDate(receivedAt) + ' ' + summarizeSubject(subject)
         const customer = customerOf(parsed.fromName, parsed.fromAddr)
         targetCaseId = store.createCase({
@@ -717,17 +742,18 @@ async function runOnce (mode = 'manual', options = {}) {
           kind: 'email',
           at: receivedAt.toISOString(),
           status: 'todo',
-          action: '收到邮件：' + summarizeSubject(subject, 60),
+          action: '收到标星邮件：' + summarizeSubject(subject, 60),
           detail: parsed.fromAddr ? '来自 ' + parsed.fromAddr : '',
         })
         run.created++
       }
 
+      if (finalMsgId) knownIds.add(finalMsgId.toLowerCase())
       run.current = summarizeSubject(subject, 30)
       run.caseId = targetCaseId
       if (insertedMessageId && analyzedThisRun < ANALYZE_PER_RUN && isLlmConfigured(getLlmConfig(store))) {
         analyzedThisRun++
-        run.phase = '翻译第 ' + (run.done + 1) + '/' + limited.length + ' 封'
+        run.phase = '翻译第 ' + (run.done + 1) + '/' + limitedInbox.length + ' 封'
         const result = await analyzeOne(insertedMessageId)
         if (result.ok) run.analyzed++
         else run.analyzeFailed++
@@ -735,8 +761,159 @@ async function runOnce (mode = 'manual', options = {}) {
       run.done = run.created + run.merged
     }
 
-    if (candidates.length > limited.length) {
-      run.phase = '本轮已到上限，剩余 ' + (candidates.length - limited.length) + ' 封下次继续'
+    const nextInboxLastUid = computeSafeLastUid(prevInboxLastUid, inboxIncrementalUids, overflowInboxUids)
+    store.saveSyncState('INBOX', { uidValidity: String(inbox.uidValidity || ''), lastUid: nextInboxLastUid })
+    store.saveAccount({ uidValidity: String(inbox.uidValidity || '') })
+
+    // ---------- 阶段 B：增量扫描 Sent（已发送，铁律：只合并到活跃 Case，绝不新建）----------
+    const remainingBudget = Math.max(0, MAX_PER_RUN - limitedInbox.length)
+    let sentOverflowCount = 0
+    if (remainingBudget > 0) {
+      try {
+        run.phase = '查找已发送文件夹'
+        const sentMailbox = await conn.findSentMailbox(MAIL_SENT_MAILBOX)
+        if (sentMailbox) {
+          run.phase = '打开已发送'
+          const sentBox = await conn.select(sentMailbox)
+          const sentState = store.getSyncState(sentMailbox)
+          const sameSentValidity = String(sentState.uidValidity || '') === String(sentBox.uidValidity || '')
+          const prevSentLastUid = sameSentValidity ? sentState.lastUid : 0
+          const isSentFullLookback = !sameSentValidity || prevSentLastUid <= 0 || forceDays > 0
+          const knownSentUids = sameSentValidity ? store.knownUids(sentMailbox, sentBox.uidValidity) : new Set()
+
+          run.phase = '搜索已发送'
+          const sentUids = isSentFullLookback
+            ? await conn.searchSince(sinceDate)
+            : await conn.searchUidGreaterThan(prevSentLastUid)
+
+          const sentHeaders = sentUids.length ? await conn.fetchHeaders(sentUids) : []
+          const sentCandidates = []
+          for (const header of sentHeaders) {
+            if (knownSentUids.has(header.uid)) {
+              run.skipped++
+              continue
+            }
+            const head = parseHeaders(header.rawHeaders ? header.rawHeaders.toString('utf8') : '')
+            const messageId = String(head['message-id'] || '').trim().replace(/^<|>$/g, '')
+            if (messageId && knownIds.has(messageId.toLowerCase())) {
+              run.skipped++
+              continue
+            }
+            const subject = decodeWords(String(head.subject || ''))
+            const fromAddr = decodeWords(String(head.from || ''))
+            const toAddrs = decodeWords(String(head.to || ''))
+            const ccAddrs = decodeWords(String(head.cc || ''))
+            const decision = evaluateMessage({
+              isSent: true,
+              flags: header.flags || [],
+              fromAddr,
+              toAddrs,
+              ccAddrs,
+              messageId,
+              inReplyTo: head['in-reply-to'] || '',
+              references: head.references || '',
+              subject,
+              myEmail: account.email,
+              internalDomains,
+              store,
+              ignoredSets,
+            })
+            if (decision.action !== 'merge' || !decision.caseRow) {
+              run.skipped++
+              continue
+            }
+            sentCandidates.push({ ...header, messageId, head, decision })
+          }
+
+          sentCandidates.sort((a, b) => a.receivedAt - b.receivedAt)
+          const limitedSent = sentCandidates.slice(0, remainingBudget)
+          const overflowSentUids = sentCandidates.slice(remainingBudget).map((c) => c.uid)
+          sentOverflowCount = overflowSentUids.length
+          run.total += sentCandidates.length
+          run.steps += limitedSent.length
+
+          for (const candidate of limitedSent) {
+            run.phase = '同步已发送：' + summarizeSubject(decodeWords(String((candidate.head && candidate.head.subject) || '')), 20)
+            const raw = await fetchBodySafe(sentMailbox, candidate.uid)
+            const parsed = parseMessage(raw)
+            const receivedAt = candidate.receivedAt
+            const subject = parsed.subject || decodeWords(String((candidate.head && candidate.head.subject) || '')).trim()
+            const finalMsgId = parsed.messageId || candidate.messageId
+            if (finalMsgId && knownIds.has(finalMsgId.toLowerCase())) {
+              run.skipped++
+              continue
+            }
+
+            const finalDecision = evaluateMessage({
+              isSent: true,
+              flags: candidate.flags || [],
+              fromAddr: parsed.fromAddr || account.email,
+              toAddrs: parsed.toAddrs || String((candidate.head && candidate.head.to) || ''),
+              ccAddrs: parsed.ccAddrs || String((candidate.head && candidate.head.cc) || ''),
+              messageId: finalMsgId,
+              inReplyTo: parsed.inReplyTo || String((candidate.head && candidate.head['in-reply-to']) || ''),
+              references: parsed.references && parsed.references.length ? parsed.references : String((candidate.head && candidate.head.references) || ''),
+              subject,
+              myEmail: account.email,
+              internalDomains,
+              store,
+              ignoredSets,
+            })
+            if (finalDecision.action !== 'merge' || !finalDecision.caseRow) {
+              run.skipped++
+              continue
+            }
+
+            const caseRow = finalDecision.caseRow
+            const insertedMessageId = store.insertMessage({
+              mailbox: sentMailbox,
+              uid: candidate.uid,
+              uidValidity: sentBox.uidValidity,
+              messageId: finalMsgId,
+              subject,
+              fromName: parsed.fromName || '我',
+              fromAddr: parsed.fromAddr || account.email,
+              toAddrs: parsed.toAddrs,
+              ccAddrs: parsed.ccAddrs,
+              receivedAt: receivedAt.toISOString(),
+              size: candidate.size,
+              bodyText: parsed.bodyText,
+              hasAttachments: parsed.hasAttachments,
+              attachNames: parsed.attachments.map((a) => a.name),
+              caseId: caseRow.id,
+            })
+            if (!insertedMessageId) {
+              run.skipped++
+              continue
+            }
+            // 我方发出回复无需 AI 翻译
+            store.setAnalysisState(insertedMessageId, 'done', '')
+            store.touchCase(caseRow.id, { activityAt: receivedAt.toISOString(), addMessages: 1 })
+            store.addRecord(caseRow.id, {
+              kind: 'email',
+              at: receivedAt.toISOString(),
+              status: caseRow.status,
+              action: '发出回复：' + summarizeSubject(subject, 60),
+              detail: parsed.toAddrs ? '发送至 ' + parsed.toAddrs : '',
+            })
+            if (finalMsgId) knownIds.add(finalMsgId.toLowerCase())
+            run.merged++
+            run.sentMerged++
+            run.caseId = caseRow.id
+            run.done = run.created + run.merged
+          }
+
+          const nextSentLastUid = computeSafeLastUid(prevSentLastUid, sentUids, overflowSentUids)
+          store.saveSyncState(sentMailbox, { uidValidity: String(sentBox.uidValidity || ''), lastUid: nextSentLastUid })
+        }
+      } catch (err) {
+        log('扫描已发送文件夹失败（已跳过，不影响收件箱）：', err && err.message)
+      }
+    }
+
+    const totalOverflow = overflowInboxUids.length + sentOverflowCount
+    if (totalOverflow > 0) {
+      run.phase = '本轮已到上限，剩余 ' + totalOverflow + ' 封下次继续'
     }
 
     await conn.logout()
@@ -755,18 +932,18 @@ async function runOnce (mode = 'manual', options = {}) {
 
     run.finishedAt = nowIso()
     run.phase = '完成'
-    store.saveAccount({ uidValidity: String(box.uidValidity || '') })
     const summaryText =
       '新 ' +
       run.created +
       ' · 合并 ' +
       run.merged +
+      (run.sentMerged ? '（含已发 ' + run.sentMerged + '）' : '') +
       ' · 跳过 ' +
       run.skipped +
       (run.reopened ? ' · 重开 ' + run.reopened : '') +
       (run.analyzed ? ' · 已译 ' + run.analyzed : '') +
       (run.analyzeFailed ? ' · 翻译失败 ' + run.analyzeFailed : '') +
-      (candidates.length > limited.length ? ' · 余 ' + (candidates.length - limited.length) : '')
+      (totalOverflow > 0 ? ' · 余 ' + totalOverflow : '')
     store.markRun({ at: run.finishedAt, result: summaryText })
     log('整理完成', summaryText)
     return { ok: true, run }
@@ -925,9 +1102,12 @@ function summaryPayload () {
     ok: true,
     configured: !!(account && account.email && account.authCode),
     llmConfigured: isLlmConfigured(llmCfg),
+    llmModel: llmCfg.model || '',
     email: account ? account.email : '',
     accountEmail: account ? account.email : '',
     scheduleTime: account ? account.scheduleTime : '08:30',
+    syncDays: account ? account.syncDays || SYNC_LOOKBACK_DAYS : SYNC_LOOKBACK_DAYS,
+    internalDomains: account ? account.internalDomains || '' : '',
     unreadOnly: account ? Number(account.unreadOnly) === 1 : true,
     lastRunAt: account ? account.lastRunAt || '' : '',
     lastResult: account ? account.lastResult || '' : '',
@@ -1141,8 +1321,9 @@ async function handleMail (req, res, url, method) {
       authCodeMasked: maskSecret(account.authCode),
       imapHost: account.imapHost || 'imap.qiye.163.com',
       imapPort: account.imapPort || 993,
-      syncDays: account.syncDays || 30,
+      syncDays: account.syncDays || SYNC_LOOKBACK_DAYS,
       scheduleTime: account.scheduleTime || '08:30',
+      internalDomains: account.internalDomains || '',
       unreadOnly: Number(account.unreadOnly) === 1,
       llm: {
         baseUrl: llmCfg.baseUrl || '',
@@ -1161,7 +1342,8 @@ async function handleMail (req, res, url, method) {
     if (typeof body.authCode === 'string' && body.authCode.trim()) patch.authCode = body.authCode.trim()
     if (typeof body.imapHost === 'string' && body.imapHost.trim()) patch.imapHost = body.imapHost.trim()
     if (body.imapPort) patch.imapPort = Math.max(1, Math.min(65535, Number(body.imapPort) || 993))
-    if (body.syncDays) patch.syncDays = Math.max(1, Math.min(365, Number(body.syncDays) || 30))
+    if (body.syncDays) patch.syncDays = Math.max(1, Math.min(365, Number(body.syncDays) || SYNC_LOOKBACK_DAYS))
+    if (typeof body.internalDomains === 'string') patch.internalDomains = body.internalDomains.trim()
     if (typeof body.scheduleTime === 'string' && /^\d{1,2}:\d{2}$/.test(body.scheduleTime)) {
       patch.scheduleTime = body.scheduleTime
     }
@@ -1204,6 +1386,33 @@ async function handleMail (req, res, url, method) {
     }
   }
 
+  if (route === '/llm/models' && method === 'POST') {
+    if (!enforceRateLimit(aiAnalyzeLimiter, req, res, 'AI 模型列表请求')) return
+    if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error, models: [] })
+    const body = await readJson(req).catch(() => ({}))
+    const saved = getLlmConfig(store)
+    const cfg = {
+      baseUrl: String((body && body.baseUrl) || saved.baseUrl || '').trim(),
+      apiKey: String((body && body.apiKey) || saved.apiKey || '').trim(),
+    }
+    if (!cfg.baseUrl) {
+      return sendJson(res, 200, { ok: false, error: '请先填写 Base URL', models: [] })
+    }
+    try {
+      const result = await listLlmModels(cfg)
+      if (!result.ok && IS_PROD) {
+        return sendJson(res, 200, { ok: false, error: '获取模型列表失败，请检查 Base URL 与 API Key', models: [] })
+      }
+      return sendJson(res, 200, result)
+    } catch (err) {
+      return sendJson(res, 200, {
+        ok: false,
+        error: IS_PROD ? '获取模型列表失败，请检查 Base URL 与 API Key' : redactText(err && err.message ? err.message : String(err)),
+        models: [],
+      })
+    }
+  }
+
   if (route === '/llm/test' && method === 'POST') {
     if (!enforceRateLimit(aiAnalyzeLimiter, req, res, 'AI 摘要/分析请求')) return
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
@@ -1241,8 +1450,26 @@ async function handleMail (req, res, url, method) {
     const caseId = Number(body.caseId)
     if (!caseId) return sendJson(res, 400, { ok: false, error: '缺少 caseId' })
 
+    const account = getAccountConfig(store)
+    const myEmail = String((account && account.email) || '').trim().toLowerCase()
+    const isOutgoing = (m) => {
+      const mb = String((m && m.mailbox) || '').trim()
+      if (mb && mb !== 'INBOX' && mb !== 'manual') return true
+      const fromAddr = String((m && m.fromAddr) || '').trim().toLowerCase()
+      return !!(myEmail && fromAddr && fromAddr === myEmail)
+    }
+
     const messages = store.messagesOfCase(caseId)
-    const targets = messages.filter((m) => m.analysisState !== 'done')
+    const targets = []
+    for (const m of messages) {
+      if (m.analysisState === 'done') continue
+      if (isOutgoing(m)) {
+        // 我方发出回复不做 AI 翻译，直接标为 done
+        store.setAnalysisState(m.id, 'done', '')
+        continue
+      }
+      targets.push(m)
+    }
     if (!targets.length) return sendJson(res, 200, { ok: true, analyzed: 0, failed: 0 })
 
     let analyzed = 0
@@ -1253,6 +1480,12 @@ async function handleMail (req, res, url, method) {
       else failed++
     }
     return sendJson(res, 200, { ok: true, analyzed, failed })
+  }
+
+  if (route === '/messages/reclean' && method === 'POST') {
+    if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
+    const result = store.recleanAllEmailBodies((html, text) => cleanEmailBody(html, text), filterAttachNames)
+    return sendJson(res, 200, { ok: true, ...result })
   }
 
   if (route === '/clear' && method === 'POST') {
@@ -1289,10 +1522,22 @@ async function handleMail (req, res, url, method) {
     if (!id) return sendJson(res, 400, { ok: false, error: '缺少 id' })
     const caseRow = store.getCase(id, true)
     if (!caseRow) return sendJson(res, 404, { ok: false, error: 'Case 不存在' })
+    const account = getAccountConfig(store)
+    const myEmail = String((account && account.email) || '').trim().toLowerCase()
+    const messages = store.messagesOfCase(id).map((m) => {
+      const mb = String(m.mailbox || '').trim()
+      const isSentMb = !!(mb && mb !== 'INBOX' && mb !== 'manual')
+      const fromAddr = String(m.fromAddr || '').trim().toLowerCase()
+      const direction = (isSentMb || (myEmail && fromAddr && fromAddr === myEmail)) ? 'out' : 'in'
+      const bodyText = m.kind === 'email' ? (cleanEmailBody('', m.bodyText) || m.bodyText) : m.bodyText
+      const attachNames = m.kind === 'email' ? filterAttachNames(m.attachNames) : (m.attachNames || [])
+      const hasAttachments = attachNames.length > 0 || (Array.isArray(m.attachments) && m.attachments.length > 0)
+      return { ...m, direction, bodyText, attachNames, hasAttachments }
+    })
     return sendJson(res, 200, {
       ok: true,
       case: caseRow,
-      messages: store.messagesOfCase(id),
+      messages,
       records: store.recordsOfCase(id),
     })
   }
@@ -1504,7 +1749,9 @@ async function handleMail (req, res, url, method) {
       action:
         body.status === 'done'
           ? '标记完成，移入「已完成」'
-          : '状态改为「' + statusLabel(body.status) + '」',
+          : body.status === 'muted'
+            ? '停止追踪 / 已转交同事'
+            : '状态改为「' + statusLabel(body.status) + '」',
     })
     return sendJson(res, 200, { ok: true })
   }
@@ -1644,12 +1891,14 @@ async function handleMail (req, res, url, method) {
     const caseRow = store.getCase(caseId, true)
     if (!caseRow) return sendJson(res, 404, { ok: false, error: 'Case 不存在' })
     const llmCfg = getLlmConfig(store)
-    if (!isLlmConfigured(llmCfg)) {
+    const overrideModel = typeof body.model === 'string' ? body.model.trim() : ''
+    const effectiveCfg = overrideModel ? { ...llmCfg, model: overrideModel } : llmCfg
+    if (!isLlmConfigured(effectiveCfg)) {
       return sendJson(res, 400, { ok: false, error: '请先在「系统设置 → AI 模型」中配置 API Key 与模型' })
     }
     try {
       const reply = await chatWithCase(
-        llmCfg,
+        effectiveCfg,
         {
           caseRow,
           messages: store.messagesOfCase(caseId),
@@ -1657,7 +1906,7 @@ async function handleMail (req, res, url, method) {
         },
         messages,
       )
-      return sendJson(res, 200, { ok: true, reply })
+      return sendJson(res, 200, { ok: true, reply, model: effectiveCfg.model })
     } catch (err) {
       log('AI 对话失败：', err)
       return sendJson(res, 500, { ok: false, error: publicErrorMessage(err, 'AI 对话服务暂时不可用，请稍后再试') })

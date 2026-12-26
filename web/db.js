@@ -20,9 +20,10 @@ create table if not exists account (
   authCode text not null default '',
   imapHost text not null default 'imap.qiye.163.com',
   imapPort integer not null default 993,
-  syncDays integer not null default 30,
+  syncDays integer not null default 14,
   scheduleTime text not null default '08:30',
   unreadOnly integer not null default 1,
+  internalDomains text not null default '',
   lastRunAt text,
   lastAttemptAt text default '',
   lastResult text default '',
@@ -137,13 +138,31 @@ create table if not exists llm_config (
   model text not null default 'deepseek-chat',
   updatedAt text not null default ''
 );
+
+create table if not exists sync_state (
+  mailbox text primary key,
+  uidValidity text not null default '',
+  lastUid integer not null default 0,
+  updatedAt text not null default ''
+);
+
+create table if not exists ignored_items (
+  id integer primary key autoincrement,
+  kind text not null,
+  value text not null,
+  caseId integer,
+  reason text not null default 'deleted',
+  createdAt text not null
+);
+create unique index if not exists ignored_items_kv on ignored_items(kind, value);
 `
 
-export const STATUSES = ['todo', 'doing', 'waiting', 'done']
+export const STATUSES = ['todo', 'doing', 'waiting', 'done', 'muted']
 
 // 老库升级：SQLite 不支持 add column if not exists，逐项检查。
 const MIGRATIONS = [
   ['account', 'unreadOnly', 'integer not null default 1'],
+  ['account', 'internalDomains', "text not null default ''"],
   ['cases', 'source', "text not null default 'email'"],
   ['messages', 'kind', "text not null default 'email'"],
   ['messages', 'source', "text not null default 'email'"],
@@ -166,6 +185,7 @@ const ACCOUNT_FIELDS = [
   'syncDays',
   'scheduleTime',
   'unreadOnly',
+  'internalDomains',
 ]
 
 const LLM_FIELDS = ['baseUrl', 'apiKey', 'model']
@@ -286,6 +306,83 @@ export class WebStore {
       .run(at || nowIso(), String(error || ''))
   }
 
+  // ---------- 同步水位线 & 屏蔽表 ----------
+
+  getSyncState (mailbox) {
+    const row = this.db.prepare('select mailbox, uidValidity, lastUid, updatedAt from sync_state where mailbox = ?').get(String(mailbox || ''))
+    if (!row) return { mailbox: String(mailbox || ''), uidValidity: '', lastUid: 0, updatedAt: '' }
+    return {
+      mailbox: row.mailbox,
+      uidValidity: String(row.uidValidity || ''),
+      lastUid: Number(row.lastUid) || 0,
+      updatedAt: row.updatedAt || '',
+    }
+  }
+
+  saveSyncState (mailbox, { uidValidity = '', lastUid = 0 } = {}) {
+    const mb = String(mailbox || '')
+    if (!mb) return
+    const val = String(uidValidity || '')
+    const uid = Math.max(0, Number(lastUid) || 0)
+    this.db
+      .prepare(
+        `insert into sync_state (mailbox, uidValidity, lastUid, updatedAt)
+         values (?, ?, ?, ?)
+         on conflict(mailbox) do update set
+           uidValidity = excluded.uidValidity,
+           lastUid = excluded.lastUid,
+           updatedAt = excluded.updatedAt`,
+      )
+      .run(mb, val, uid, nowIso())
+  }
+
+  addIgnored ({ kind, value, caseId = null, reason = 'deleted' }) {
+    const k = String(kind || '').trim().toLowerCase()
+    const v = String(value || '').trim().replace(/^<|>$/g, '').toLowerCase()
+    if (!k || !v) return
+    this.db
+      .prepare(
+        `insert into ignored_items (kind, value, caseId, reason, createdAt)
+         values (?, ?, ?, ?, ?)
+         on conflict(kind, value) do update set
+           caseId = coalesce(excluded.caseId, ignored_items.caseId),
+           reason = excluded.reason`,
+      )
+      .run(k, v, caseId === null ? null : Number(caseId), String(reason || 'deleted'), nowIso())
+  }
+
+  blockCase (caseId, reason = 'deleted') {
+    const id = Number(caseId)
+    if (!id) return
+    const c = this.db.prepare('select id, threadKey from cases where id = ?').get(id)
+    if (c && c.threadKey) {
+      this.addIgnored({ kind: 'thread_key', value: c.threadKey, caseId: id, reason })
+    }
+    const msgs = this.db.prepare("select messageId from messages where caseId = ? and messageId <> ''").all(id)
+    for (const m of msgs) {
+      this.addIgnored({ kind: 'message_id', value: m.messageId, caseId: id, reason })
+    }
+  }
+
+  unblockCase (caseId) {
+    const id = Number(caseId)
+    if (!id) return
+    this.db.prepare('delete from ignored_items where caseId = ?').run(id)
+  }
+
+  getIgnoredSets () {
+    const rows = this.db.prepare('select kind, value from ignored_items').all()
+    const messageIds = new Set()
+    const threadKeys = new Set()
+    for (const row of rows) {
+      const val = String(row.value || '').toLowerCase()
+      if (!val) continue
+      if (row.kind === 'message_id') messageIds.add(val)
+      else if (row.kind === 'thread_key') threadKeys.add(val)
+    }
+    return { messageIds, threadKeys }
+  }
+
   // ---------- 去重 ----------
 
   knownMessageIds () {
@@ -357,6 +454,7 @@ export class WebStore {
       .all(caseId)
     return rows.map((r) => ({
       id: r.id,
+      mailbox: r.mailbox || 'INBOX',
       kind: r.kind || 'email',
       source: r.source || 'email',
       subject: r.subject || '',
@@ -378,6 +476,42 @@ export class WebStore {
       attachNames: safeJson(r.attachNames, []),
       attachments: this.attachmentsOfMessage(r.id),
     }))
+  }
+
+  recleanAllEmailBodies (cleanFn, cleanAttachFn = null) {
+    const rows = this.db
+      .prepare("select id, caseId, bodyText, attachNames, hasAttachments from messages where kind = 'email'")
+      .all()
+    const updateBodyStmt = this.db.prepare('update messages set bodyText = ? where id = ?')
+    const updateAttachStmt = this.db.prepare('update messages set attachNames = ?, hasAttachments = ? where id = ?')
+    const touchedCases = new Set()
+    let updated = 0
+    let attachUpdated = 0
+    for (const row of rows) {
+      const original = String(row.bodyText || '')
+      if (original) {
+        const cleaned = String(cleanFn('', original) || '')
+        if (cleaned && cleaned !== original) {
+          updateBodyStmt.run(cleaned, row.id)
+          updated++
+          if (row.caseId) touchedCases.add(Number(row.caseId))
+        }
+      }
+      if (typeof cleanAttachFn === 'function') {
+        const origNames = safeJson(row.attachNames, [])
+        const nextNames = cleanAttachFn(origNames)
+        const nextHas = nextNames.length > 0 ? 1 : 0
+        if (JSON.stringify(nextNames) !== JSON.stringify(origNames) || nextHas !== Number(row.hasAttachments || 0)) {
+          updateAttachStmt.run(JSON.stringify(nextNames), nextHas, row.id)
+          attachUpdated++
+          if (row.caseId) touchedCases.add(Number(row.caseId))
+        }
+      }
+    }
+    for (const cid of touchedCases) {
+      this.recomputeCase(cid)
+    }
+    return { scanned: rows.length, updated, attachUpdated, casesUpdated: touchedCases.size }
   }
 
   // ---------- 附件 ----------
@@ -467,19 +601,52 @@ export class WebStore {
   }
 
   findOpenCaseByThread (threadKey, fromAddr) {
-    if (!threadKey) return null
-    const domain = String(fromAddr || '').split('@')[1] || ''
-    const row = this.db
-      .prepare(
-        `select * from cases
-         where threadKey = ? and archivedAt is null and deletedAt is null
-         order by lastActivityAt desc limit 1`,
-      )
-      .get(threadKey)
-    if (!row) return null
-    if (!domain) return row
-    const rowDomain = String(row.fromAddrs || '').split('@')[1] || ''
-    return rowDomain && rowDomain !== domain ? null : row
+    const match = this.findCaseByThread(threadKey, fromAddr)
+    return match && match.active ? match.caseRow : null
+  }
+
+  findCaseByThread (threadKey, participantAddrs) {
+    const key = String(threadKey || '').trim().toLowerCase()
+    if (!key) return null
+    const addrs = (Array.isArray(participantAddrs) ? participantAddrs : [participantAddrs])
+      .flatMap((v) => String(v || '').split(','))
+      .map((s) => {
+        const angled = /<([^>]+)>/.exec(s)
+        return (angled ? angled[1] : s).trim().toLowerCase()
+      })
+      .filter(Boolean)
+    const domains = new Set(addrs.map((a) => a.split('@')[1] || '').filter(Boolean))
+
+    const rows = this.db
+      .prepare('select * from cases where threadKey = ? order by lastActivityAt desc, id desc')
+      .all(key)
+    if (!rows.length) return null
+
+    const matchesParticipant = (row) => {
+      if (!addrs.length) return true
+      const rowAddrs = String(row.fromAddrs || '')
+        .split(',')
+        .map((s) => {
+          const angled = /<([^>]+)>/.exec(s)
+          return (angled ? angled[1] : s).trim().toLowerCase()
+        })
+        .filter(Boolean)
+      if (!rowAddrs.length) return false
+      for (const ra of rowAddrs) {
+        if (addrs.includes(ra)) return true
+        const rd = ra.split('@')[1] || ''
+        if (rd && domains.has(rd)) return true
+      }
+      return false
+    }
+
+    const isActiveRow = (row) => !row.deletedAt && !row.archivedAt && ['todo', 'doing', 'waiting'].includes(row.status)
+    const matched = rows.filter(matchesParticipant)
+    if (!matched.length) return null
+
+    const activeRow = matched.find(isActiveRow)
+    if (activeRow) return { caseRow: decorateCase(activeRow), active: true }
+    return { caseRow: decorateCase(matched[0]), active: false }
   }
 
   setCaseTitle (caseId, title) {
@@ -504,10 +671,10 @@ export class WebStore {
   setState (caseId, status) {
     if (!STATUSES.includes(status)) throw new Error('未知状态：' + status)
     const at = nowIso()
-    if (status === 'done') {
+    if (status === 'done' || status === 'muted') {
       this.db
-        .prepare("update cases set status = 'done', archivedAt = ?, updatedAt = ? where id = ?")
-        .run(at, at, caseId)
+        .prepare('update cases set status = ?, archivedAt = ?, updatedAt = ? where id = ?')
+        .run(status, at, at, caseId)
     } else {
       this.db
         .prepare('update cases set status = ?, archivedAt = null, updatedAt = ? where id = ?')
@@ -523,13 +690,11 @@ export class WebStore {
   }
 
   reopenOnReply (caseId) {
-    const row = this.db.prepare('select id, status, archivedAt from cases where id = ?').get(Number(caseId))
-    if (!row) return null
-    const archived = !!row.archivedAt
-    if (!archived && row.status !== 'waiting' && row.status !== 'done') return null
-    const from = archived || row.status === 'done' ? 'done' : 'waiting'
+    const row = this.db.prepare('select id, status, archivedAt, deletedAt from cases where id = ?').get(Number(caseId))
+    if (!row || row.deletedAt || row.archivedAt) return null
+    if (row.status !== 'waiting') return null
     this.db.prepare("update cases set status = 'todo', archivedAt = null, updatedAt = ? where id = ?").run(nowIso(), row.id)
-    return { id: row.id, from }
+    return { id: row.id, from: 'waiting' }
   }
 
   setAnalysis (caseId, { summary, asks, suggestions, title }) {
@@ -546,9 +711,11 @@ export class WebStore {
   softDeleteCase (caseId) {
     const at = nowIso()
     this.db.prepare('update cases set deletedAt = ?, updatedAt = ? where id = ?').run(at, at, caseId)
+    this.blockCase(caseId, 'deleted')
   }
 
   deleteCase (caseId) {
+    this.blockCase(caseId, 'deleted')
     this.db.prepare('delete from records where caseId = ?').run(caseId)
     this.db.prepare('delete from attachments where caseId = ?').run(caseId)
     this.db.prepare('delete from messages where caseId = ?').run(caseId)
@@ -557,6 +724,7 @@ export class WebStore {
 
   restoreCase (caseId) {
     this.db.prepare('update cases set deletedAt = null, updatedAt = ? where id = ?').run(nowIso(), caseId)
+    this.unblockCase(caseId)
   }
 
   getCase (caseId, includeDeleted = false) {
@@ -630,9 +798,11 @@ export class WebStore {
       where.push("c.archivedAt is null and c.status in ('todo','doing')")
     } else if (status === 'waiting') {
       where.push("c.archivedAt is null and c.status = 'waiting'")
-    } else if (status === 'open') where.push('c.archivedAt is null')
-    else if (status === 'done') where.push("(c.archivedAt is not null or c.status = 'done')")
-    else if (status && STATUSES.includes(status)) {
+    } else if (status === 'open') {
+      where.push("c.archivedAt is null and c.status in ('todo','doing','waiting')")
+    } else if (status === 'done') {
+      where.push("(c.archivedAt is not null or c.status in ('done','muted'))")
+    } else if (status && STATUSES.includes(status)) {
       where.push('c.status = ?')
       params.push(status)
     }
@@ -680,11 +850,11 @@ export class WebStore {
     const row = this.db
       .prepare(
         `select
-           sum(case when deletedAt is null and archivedAt is null then 1 else 0 end) as open,
+           sum(case when deletedAt is null and archivedAt is null and status in ('todo','doing','waiting') then 1 else 0 end) as open,
            sum(case when deletedAt is null and archivedAt is null and status in ('todo','doing') then 1 else 0 end) as active,
            sum(case when deletedAt is null and archivedAt is null and status = 'waiting' then 1 else 0 end) as waiting,
-           sum(case when deletedAt is null and (archivedAt is not null or status = 'done') then 1 else 0 end) as done,
-           sum(case when deletedAt is null and (archivedAt is not null or status = 'done') and coalesce(archivedAt, updatedAt) >= ? then 1 else 0 end) as doneRecent,
+           sum(case when deletedAt is null and (archivedAt is not null or status in ('done','muted')) then 1 else 0 end) as done,
+           sum(case when deletedAt is null and (archivedAt is not null or status in ('done','muted')) and coalesce(archivedAt, updatedAt) >= ? then 1 else 0 end) as doneRecent,
            sum(case when deletedAt is not null then 1 else 0 end) as deleted,
            sum(case when deletedAt is null and primaryDate = ? then 1 else 0 end) as today
          from cases`,
@@ -814,7 +984,7 @@ export class WebStore {
   }
 
   clearAll () {
-    this.db.exec('delete from records; delete from messages; delete from cases;')
+    this.db.exec('delete from records; delete from messages; delete from cases; delete from sync_state; delete from ignored_items;')
     this.db
       .prepare(
         "update account set lastRunAt = null, lastAttemptAt = '', lastResult = '', lastError = '', uidValidity = '' where id = 1",

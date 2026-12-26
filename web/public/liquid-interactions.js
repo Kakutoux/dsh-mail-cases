@@ -155,9 +155,10 @@
         activeGooeySurfaces.set(panelEl, { gooey, triggerEl });
         try {
           gooey.mountPanel(panelEl);
-          window.setTimeout(() => {
+          mountAllGlassButtons(panelEl);
+          requestAnimationFrame(() => {
             if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
-          }, 300);
+          });
           return;
         } catch {
           activeGooeySurfaces.delete(panelEl);
@@ -169,9 +170,10 @@
     if (triggerEl && !reducedMotion()) {
       setOriginFromTrigger(panelEl, triggerEl);
     }
-    window.setTimeout(() => {
+    mountAllGlassButtons(panelEl);
+    requestAnimationFrame(() => {
       if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
-    }, 300);
+    });
   }
 
   function closeGooeySurface (panelEl, onDone) {
@@ -215,9 +217,10 @@
           activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
           try {
             gooey.mountPanel(card);
-            window.setTimeout(() => {
+            mountAllGlassButtons(backdropEl);
+            requestAnimationFrame(() => {
               if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
-            }, 300);
+            });
             return;
           } catch {
             activeGooeyModals.delete(backdropEl);
@@ -232,9 +235,10 @@
     if (triggerEl && !reducedMotion()) {
       requestAnimationFrame(() => setOriginFromTrigger(card, triggerEl));
     }
-    window.setTimeout(() => {
+    mountAllGlassButtons(backdropEl);
+    requestAnimationFrame(() => {
       if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
-    }, 300);
+    });
   }
 
   // Helper: Gliding Pill Hover Highlight inside dropdown menus (Video 1 & 2)
@@ -319,6 +323,7 @@
         try { gooey.mountPanel(popoverEl); } catch {}
       }
       if (typeof opts.onOpen === 'function') opts.onOpen();
+      mountAllGlassButtons(popoverEl);
       requestAnimationFrame(() => mountAllGlassButtons(popoverEl));
     }
 
@@ -869,6 +874,9 @@
     layer.style.background = cssValue || BUILTIN_WALLPAPERS[0].css;
     layer.style.backgroundSize = 'cover';
     layer.style.backgroundPosition = 'center';
+    if (window.BilalGlass && typeof window.BilalGlass.onWallpaperChange === 'function') {
+      window.BilalGlass.onWallpaperChange();
+    }
   }
 
   const SAFE_WALLPAPER_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
@@ -1017,7 +1025,34 @@
 
     let radRaf = 0;
     let radTimer = 0;
+    let radTweenRaf = 0;
     let pendingRad = 16;
+
+    let dragEndTimer = 0;
+
+    function beginAppearanceDrag () {
+      clearTimeout(dragEndTimer);
+      document.documentElement.setAttribute('data-appearance-dragging', 'true');
+    }
+
+    function endAppearanceDrag (immediate) {
+      clearTimeout(dragEndTimer);
+      const finish = () => {
+        document.documentElement.removeAttribute('data-appearance-dragging');
+        if (toggleBtn && toggleBtn._lgGooey && typeof toggleBtn._lgGooey.refresh === 'function') {
+          toggleBtn._lgGooey.refresh();
+        }
+      };
+      if (immediate) finish();
+      else dragEndTimer = window.setTimeout(finish, 160);
+    }
+
+    function cancelRadiusTween () {
+      if (radTweenRaf) {
+        cancelAnimationFrame(radTweenRaf);
+        radTweenRaf = 0;
+      }
+    }
 
     function commitOpacity (v) {
       document.documentElement.style.setProperty('--glass-alpha', (v / 100).toFixed(2));
@@ -1051,24 +1086,27 @@
     }
 
     function commitRadius (v) {
-      const inner = Math.max(8, Math.round(v * 0.65));
-      document.documentElement.style.setProperty('--radius-outer', v + 'px');
+      const outer = +Number(v).toFixed(2);
+      const inner = Math.max(6, +(outer * 0.65).toFixed(2));
+      document.documentElement.style.setProperty('--radius-outer', outer + 'px');
       document.documentElement.style.setProperty('--radius-inner', inner + 'px');
-      document.documentElement.style.setProperty('--corner-radius', v + 'px');
+      document.documentElement.style.setProperty('--corner-radius', outer + 'px');
     }
 
     function applyRadius (val, immediate) {
-      let v = Math.max(6, Math.min(28, Math.round(Number(val))));
+      let v = Math.max(6, Math.min(28, Number(val)));
       if (Number.isNaN(v)) v = 16;
       pendingRad = v;
-      if (radiusSlider && radiusSlider.value !== String(v)) radiusSlider.value = String(v);
-      if (radiusBadge) radiusBadge.textContent = v + 'px';
+      if (radiusSlider && Math.abs(Number(radiusSlider.value) - v) > 0.001) {
+        radiusSlider.value = String(v);
+      }
+      if (radiusBadge) radiusBadge.textContent = Math.round(v) + 'px';
 
       if (immediate) {
         if (radRaf) { cancelAnimationFrame(radRaf); radRaf = 0; }
         clearTimeout(radTimer);
         commitRadius(v);
-        try { localStorage.setItem(RADIUS_KEY, String(v)); } catch {}
+        try { localStorage.setItem(RADIUS_KEY, String(Math.round(v))); } catch {}
         return;
       }
       if (!radRaf) {
@@ -1079,8 +1117,41 @@
       }
       clearTimeout(radTimer);
       radTimer = window.setTimeout(() => {
-        try { localStorage.setItem(RADIUS_KEY, String(pendingRad)); } catch {}
+        try { localStorage.setItem(RADIUS_KEY, String(Math.round(pendingRad))); } catch {}
       }, 120);
+    }
+
+    function tweenRadiusTo (targetVal) {
+      cancelRadiusTween();
+      const to = Math.max(6, Math.min(28, Number(targetVal)));
+      if (Number.isNaN(to)) return;
+      if (reducedMotion()) {
+        applyRadius(to, true);
+        endAppearanceDrag(true);
+        return;
+      }
+      const from = pendingRad;
+      if (Math.abs(to - from) < 0.05) {
+        applyRadius(to, true);
+        endAppearanceDrag(true);
+        return;
+      }
+      beginAppearanceDrag();
+      const start = performance.now();
+      const duration = 220;
+      const tick = (now) => {
+        const t = Math.min(1, (now - start) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const cur = from + (to - from) * eased;
+        applyRadius(cur, t >= 1);
+        if (t < 1) {
+          radTweenRaf = requestAnimationFrame(tick);
+        } else {
+          radTweenRaf = 0;
+          endAppearanceDrag(true);
+        }
+      };
+      radTweenRaf = requestAnimationFrame(tick);
     }
 
     if (opacitySlider) {
@@ -1090,8 +1161,18 @@
         if (s !== null && !Number.isNaN(Number(s))) initOp = Number(s);
       } catch {}
       applyOpacity(initOp, true);
-      opacitySlider.addEventListener('input', () => applyOpacity(opacitySlider.value, false));
-      opacitySlider.addEventListener('change', () => applyOpacity(opacitySlider.value, true));
+      opacitySlider.addEventListener('pointerdown', beginAppearanceDrag);
+      opacitySlider.addEventListener('input', () => {
+        beginAppearanceDrag();
+        applyOpacity(opacitySlider.value, false);
+        endAppearanceDrag(false);
+      });
+      opacitySlider.addEventListener('change', () => {
+        applyOpacity(opacitySlider.value, true);
+        endAppearanceDrag(true);
+      });
+      opacitySlider.addEventListener('pointerup', () => endAppearanceDrag(false));
+      opacitySlider.addEventListener('pointercancel', () => endAppearanceDrag(false));
     }
 
     if (radiusSlider) {
@@ -1101,8 +1182,23 @@
         if (s !== null && !Number.isNaN(Number(s))) initRad = Number(s);
       } catch {}
       applyRadius(initRad, true);
-      radiusSlider.addEventListener('input', () => applyRadius(radiusSlider.value, false));
-      radiusSlider.addEventListener('change', () => applyRadius(radiusSlider.value, true));
+      radiusSlider.addEventListener('pointerdown', () => {
+        cancelRadiusTween();
+        beginAppearanceDrag();
+      });
+      radiusSlider.addEventListener('input', () => {
+        cancelRadiusTween();
+        beginAppearanceDrag();
+        applyRadius(radiusSlider.value, false);
+        endAppearanceDrag(false);
+      });
+      radiusSlider.addEventListener('change', () => {
+        cancelRadiusTween();
+        applyRadius(radiusSlider.value, true);
+        endAppearanceDrag(true);
+      });
+      radiusSlider.addEventListener('pointerup', () => endAppearanceDrag(false));
+      radiusSlider.addEventListener('pointercancel', () => endAppearanceDrag(false));
     }
 
     if (toggleBtn && popover) {
@@ -1118,7 +1214,7 @@
         const opBtn = e.target && e.target.closest ? e.target.closest('[data-opacity]') : null;
         if (opBtn) applyOpacity(opBtn.getAttribute('data-opacity'), true);
         const radBtn = e.target && e.target.closest ? e.target.closest('[data-radius]') : null;
-        if (radBtn) applyRadius(radBtn.getAttribute('data-radius'), true);
+        if (radBtn) tweenRadiusTo(radBtn.getAttribute('data-radius'));
       });
       document.addEventListener('click', () => ctrl.close());
       document.addEventListener('keydown', (e) => {
@@ -1158,9 +1254,13 @@
     const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
     const nodes = scope.querySelectorAll(GLASS_BUTTON_SEL);
     nodes.forEach((el) => {
-      if (el._lgGooey) return;
+      if (el._lgGooey) {
+        if (typeof el._lgGooey.refresh === 'function') el._lgGooey.refresh();
+        return;
+      }
       if (el.closest('.lg-seg-track')) return;
       if (el.closest('.hidden')) return;
+      if (el.closest('.liquid-panel:not(.open)')) return;
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return;
       const from = el.closest('.sidebar-footer, .center-dock, .record-float-panel, .ai-assistant-panel, .modal-foot')
@@ -1330,13 +1430,26 @@
     });
   }
 
+  function prewarmWallpaper () {
+    const wp = document.getElementById('wallpaper-layer');
+    if (!wp) return;
+    const bg = wp.style.backgroundImage || getComputedStyle(wp).backgroundImage || '';
+    const m = /url\(\s*["']?([^"')]+)["']?\s*\)/i.exec(bg);
+    if (m && m[1]) {
+      const img = new Image();
+      img.src = m[1];
+    }
+  }
+
   function boot () {
     initWallpaperManager();
+    prewarmWallpaper();
     initAppearanceControls();
     initSearchScopeDropdown();
     initHeaderPopovers();
     initFresnelRimHighlight();
     initIosSwitches();
+    mountAllGlassButtons(document);
     requestAnimationFrame(() => mountAllGlassButtons(document));
   }
 

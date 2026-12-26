@@ -129,6 +129,67 @@ export async function testLlmConnection (config) {
 }
 
 /**
+ * 拉取 OpenAI 兼容接口的可用模型列表（GET {baseUrl}/models）。
+ * 兼容 OpenAI `{ data: [{ id }] }`、Ollama/网关 `{ models: [{ id | name }] }` 及纯字符串数组。
+ * @param {{ baseUrl: string, apiKey: string }} config
+ * @param {{ timeoutMs?: number }} options
+ */
+export async function listLlmModels (config, options = {}) {
+  const baseUrl = normalizeBaseUrl(config && config.baseUrl)
+  const apiKey = String((config && config.apiKey) || '').trim()
+  if (!baseUrl) return { ok: false, error: '未填写 Base URL', models: [] }
+  let parsedUrl
+  try {
+    parsedUrl = new URL(baseUrl)
+  } catch {
+    return { ok: false, error: 'Base URL 格式无效', models: [] }
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return { ok: false, error: 'Base URL 仅支持 http/https 协议', models: [] }
+  }
+
+  const endpoint = `${baseUrl}/models`
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(new Error('获取模型列表超时')), options.timeoutMs || 15000)
+
+  try {
+    const headers = { Accept: 'application/json' }
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+    const res = await fetch(endpoint, { method: 'GET', headers, signal: controller.signal })
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '')
+      return { ok: false, error: formatHttpError(res.status, errBody), models: [] }
+    }
+    const json = await res.json().catch(() => null)
+    const rawList = Array.isArray(json)
+      ? json
+      : json && Array.isArray(json.data)
+        ? json.data
+        : json && Array.isArray(json.models)
+          ? json.models
+          : []
+    const models = []
+    const seen = new Set()
+    for (const item of rawList) {
+      const id = typeof item === 'string'
+        ? item.trim()
+        : String((item && (item.id || item.name || item.model)) || '').trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      models.push(id)
+    }
+    if (!models.length) {
+      return { ok: false, error: '接口返回成功，但未找到可用模型', models: [] }
+    }
+    return { ok: true, models }
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err), models: [] }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+/**
  * 基于当前 Case 上下文进行多轮 AI 对话
  * @param {{ baseUrl: string, apiKey: string, model: string }} config
  * @param {object} caseContext

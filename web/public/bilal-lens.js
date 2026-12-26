@@ -2547,10 +2547,15 @@ function createEngine() {
             const aw = Math.max(2, Math.ceil((m.width + 2 * reach) * AROUND_SCALE));
             const ah = Math.max(2, Math.ceil((m.height + 2 * reach) * AROUND_SCALE));
             const now = performance.now();
+            if (v.forceAround) {
+                v.forceAround = false;
+                a.due = true;
+                a.at = 0;
+            }
             if (refresh || f.live && repaint || a.w !== aw || a.h !== ah || a.reach !== reach) a.due = true;
-            if (a.due && a.w && v.around === 'moving' && !f.live) {} else if (a.due && a.w && busy && !f.live && now - a.at < AROUND_WAIT) {
+            if (a.due && a.w && v.around === 'moving' && !f.live) {} else if (a.due && a.w && a.at && busy && !f.live && now - a.at < AROUND_WAIT) {
                 a.busy = true;
-            } else if (a.due && a.w && now - a.at < AROUND_EVERY) {
+            } else if (a.due && a.w && a.at && now - a.at < AROUND_EVERY) {
                 if (!a.timer) a.timer = window.setTimeout(()=>{
                     taken.timer = 0;
                     if (mirrored.get(v) !== taken) return;
@@ -2985,7 +2990,11 @@ function createEngine() {
     };
     const invalidateAll = ()=>{
         if (paused || document.documentElement.getAttribute('data-lite') === 'true') return;
-        for (const v of views)v.dirty = true;
+        for (const v of views) {
+            v.dirty = true;
+            v.repaint = true;
+            v.forceAround = true;
+        }
         wake();
     };
     let styleInvalidateTimer = 0;
@@ -3001,6 +3010,9 @@ function createEngine() {
         if (!onlyStyle) {
             clearTimeout(styleInvalidateTimer);
             invalidateAll();
+            return;
+        }
+        if (document.documentElement.hasAttribute('data-appearance-dragging')) {
             return;
         }
         clearTimeout(styleInvalidateTimer);
@@ -3391,7 +3403,7 @@ return {
 };
 })();
 
-const { textBehind, drawDom, drawAround } = (function () {
+const { textBehind, drawDom, drawAround, getWallpaperVersion, onWallpaperChange } = (function () {
 const CORNERS = [
     'TopLeft',
     'TopRight',
@@ -4364,25 +4376,61 @@ function drawDom(ctx, root, options) {
     }
     ctx.globalAlpha = 1;
 }
-const _wpCache = { url: '', img: null, ready: false, failed: false };
+const _wpCache = { url: '', img: null, ready: false, failed: false, waiters: new Set() };
+let _wpVersion = 0;
+function getWallpaperVersion() {
+    return _wpVersion;
+}
 function _loadWallpaperImg(url, onLoad) {
-    if (_wpCache.url === url) return _wpCache;
+    if (_wpCache.url === url) {
+        if (!_wpCache.ready && !_wpCache.failed && typeof onLoad === 'function') {
+            _wpCache.waiters.add(onLoad);
+        }
+        return _wpCache;
+    }
     _wpCache.url = url;
     _wpCache.ready = false;
     _wpCache.failed = false;
+    _wpCache.waiters.clear();
+    if (typeof onLoad === 'function') _wpCache.waiters.add(onLoad);
     const img = new Image();
     img.onload = () => {
         if (_wpCache.url === url) {
             _wpCache.ready = true;
-            if (typeof onLoad === 'function') onLoad();
+            _wpVersion++;
+            const list = Array.from(_wpCache.waiters);
+            _wpCache.waiters.clear();
+            for (const fn of list) {
+                try { fn(); } catch {}
+            }
+            const eng = getGlassEngine();
+            if (eng) eng.invalidateAll();
         }
     };
     img.onerror = () => {
-        if (_wpCache.url === url) _wpCache.failed = true;
+        if (_wpCache.url === url) {
+            _wpCache.failed = true;
+            _wpCache.waiters.clear();
+        }
     };
     img.src = url;
     _wpCache.img = img;
+    if (img.complete && img.naturalWidth > 0) {
+        _wpCache.ready = true;
+        _wpCache.waiters.clear();
+    }
     return _wpCache;
+}
+function onWallpaperChange() {
+    _wpVersion++;
+    const wp = document.getElementById('wallpaper-layer');
+    const bg = wp ? (wp.style.backgroundImage || getComputedStyle(wp).backgroundImage || '') : '';
+    const urlMatch = /url\(\s*["']?([^"')]+)["']?\s*\)/i.exec(bg);
+    if (urlMatch && urlMatch[1]) {
+        _loadWallpaperImg(urlMatch[1], null);
+    }
+    const eng = getGlassEngine();
+    if (eng) eng.invalidateAll();
 }
 
 function drawAround(ctx, root, box, reach, options) {
@@ -4394,7 +4442,7 @@ function drawAround(ctx, root, box, reach, options) {
 
     ctx.save();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = isDark ? '#0F141C' : '#E5E9EF';
+    ctx.fillStyle = isDark ? '#141B26' : '#CBD5E1';
     ctx.fillRect(ox, oy, ow, oh);
 
     const wp = document.getElementById('wallpaper-layer');
@@ -4434,7 +4482,7 @@ function drawAround(ctx, root, box, reach, options) {
     ctx.restore();
 }
 
-return { textBehind, drawDom, drawAround };
+return { textBehind, drawDom, drawAround, getWallpaperVersion, onWallpaperChange };
 })();
 
 
@@ -5330,7 +5378,8 @@ function createMorph(matchWidth, opening, from) {
                     back.fillStyle = fill;
                     back.fillRect(0, 0, box.W, box.H);
                     const target = back.canvas;
-                    const key = `${target.width}:${target.height}:${box.L}:${box.T}:${Math.round(scrollX)}:${Math.round(scrollY)}`;
+                    const wpVer = getWallpaperVersion();
+                    const key = `${wpVer}:${target.width}:${target.height}:${box.L}:${box.T}:${Math.round(scrollX)}:${Math.round(scrollY)}`;
                     const now = performance.now();
                     if (!page.ctx) page.ctx = page.canvas.getContext('2d');
                     const region = {
@@ -5339,7 +5388,7 @@ function createMorph(matchWidth, opening, from) {
                         right: box.L + box.W,
                         bottom: box.T + box.H
                     };
-                    const rides = page.rigid && page.size === `${target.width}:${target.height}` && Math.abs(box.L - page.left + scrollX - page.sx) < 0.05 && Math.abs(box.T - page.top + scrollY - page.sy) < 0.05 && !page.pinned.some((el)=>{
+                    const rides = page.rigid && page.wpVersion === wpVer && page.size === `${target.width}:${target.height}` && Math.abs(box.L - page.left + scrollX - page.sx) < 0.05 && Math.abs(box.T - page.top + scrollY - page.sy) < 0.05 && !page.pinned.some((el)=>{
                         const b = el.getBoundingClientRect();
                         return b.width > 0 && b.height > 0 && b.right > region.left && b.left < region.right && b.bottom > region.top && b.top < region.bottom;
                     });
@@ -5359,6 +5408,7 @@ function createMorph(matchWidth, opening, from) {
                     }
                     if (page.ctx && again) {
                         page.stale = false;
+                        page.wpVersion = wpVer;
                         page.key = key;
                         page.at = now;
                         page.size = `${target.width}:${target.height}`;
@@ -5510,7 +5560,7 @@ function createMorph(matchWidth, opening, from) {
         host = el;
         el.dataset.glassAnchor = '';
         if (tempo) el.dataset.glassTempo = tempo;
-        const page = newPage();
+        const page = triggerPage = newPage();
         const pages = [
             page
         ];
@@ -5762,7 +5812,7 @@ function createMorph(matchWidth, opening, from) {
             canvas,
             ctx,
             dirty: true,
-            visible: false,
+            visible: el.offsetWidth > 0 && el.offsetHeight > 0,
             choices: grows,
             pull: true,
             grow: 1,
@@ -5960,9 +6010,11 @@ function createMorph(matchWidth, opening, from) {
             delete el.dataset.glassReady;
             delete el.dataset.glassTone;
             triggerView = null;
+            triggerPage = null;
             host = null;
         };
     };
+    let triggerPage = null;
     let panelPage = null;
     const setPanel = (canvas, hold, cardShadow)=>{
         const el = canvas?.parentElement;
@@ -6143,13 +6195,30 @@ function createMorph(matchWidth, opening, from) {
         onLandedCb = fn;
     };
     const wake = ()=>dirty();
+    const refresh = ()=>{
+        if (triggerPage) triggerPage.stale = true;
+        if (panelPage) panelPage.stale = true;
+        if (triggerView) {
+            triggerView.dirty = true;
+            triggerView.repaint = true;
+            triggerView.forceAround = true;
+            if (host) triggerView.visible = host.offsetWidth > 0 && host.offsetHeight > 0;
+        }
+        if (panelView) {
+            panelView.dirty = true;
+            panelView.repaint = true;
+            panelView.forceAround = true;
+        }
+        engine?.wake();
+    };
     return {
         setTrigger,
         setPanel,
         setTempo,
         setSurface,
         onLanded,
-        wake
+        wake,
+        refresh
     };
 }
 
@@ -6196,10 +6265,18 @@ function createMorph(matchWidth, opening, from) {
 
     const detachTrigger = morph.setTrigger(anchorCanvas);
     let detachPanel = null;
+    let activePanelEl = null;
+    let pendingClose = null;
 
     function mountPanel(panelEl) {
       if (!panelEl) return;
+      if (pendingClose) {
+        const flush = pendingClose;
+        pendingClose = null;
+        flush();
+      }
       if (detachPanel) { detachPanel(); detachPanel = null; }
+      activePanelEl = panelEl;
       panelEl.setAttribute('data-glass-popup', '');
       panelEl.setAttribute('data-glass-skip', '');
 
@@ -6238,14 +6315,26 @@ function createMorph(matchWidth, opening, from) {
         if (onDone) onDone();
         return;
       }
+      if (panelEl !== activePanelEl) {
+        panelEl.removeAttribute('data-open');
+        panelEl.removeAttribute('data-ending-style');
+        if (onDone) onDone();
+        return;
+      }
       let finished = false;
+      let timer = 0;
       const finish = () => {
         if (finished) return;
         finished = true;
+        if (timer) { clearTimeout(timer); timer = 0; }
+        if (pendingClose === finish) pendingClose = null;
         morph.onLanded(null);
         const surfCanvas = panelEl.querySelector(':scope > .bilal-popup-surface-canvas');
         const shadowSpan = panelEl.querySelector(':scope > [data-glass-card-shadow]');
-        if (detachPanel) { detachPanel(); detachPanel = null; }
+        if (activePanelEl === panelEl) {
+          if (detachPanel) { detachPanel(); detachPanel = null; }
+          activePanelEl = null;
+        }
         if (surfCanvas) {
           const sctx = surfCanvas.getContext('2d');
           if (sctx) sctx.clearRect(0, 0, surfCanvas.width, surfCanvas.height);
@@ -6257,11 +6346,12 @@ function createMorph(matchWidth, opening, from) {
         panelEl.removeAttribute('data-open');
         panelEl.removeAttribute('data-ending-style');
       };
+      pendingClose = finish;
       morph.onLanded(finish);
       panelEl.setAttribute('data-ending-style', '');
       morph.wake();
       // Safety fallback (240ms for quick tempo) so UI never hangs or leaves a ghost box
-      window.setTimeout(finish, 240);
+      timer = window.setTimeout(finish, 240);
     }
 
     return {
@@ -6269,6 +6359,7 @@ function createMorph(matchWidth, opening, from) {
       mountPanel,
       closePanel,
       wake: () => morph.wake(),
+      refresh: () => morph.refresh(),
       destroy: () => {
         if (detachPanel) detachPanel();
         detachTrigger();
@@ -7116,6 +7207,7 @@ window.BilalGlass = {
   mountLens: mountBilalGlassLens,
   mountSwitch: mountBilalGlassSwitch,
   attachGooeyTrigger: PopupModule.attachGooeyTrigger,
+  onWallpaperChange,
   setLite,
 };
 

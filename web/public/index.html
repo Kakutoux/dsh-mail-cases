@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex, nofollow">
   <title>Mail Cases · 液态玻璃工作台</title>
-  <link rel="stylesheet" href="./styles.css?v=20261226y">
-  <script src="./boot.js?v=20261226y"></script>
+  <link rel="stylesheet" href="./styles.css?v=20261226zh">
+  <script src="./boot.js?v=20261226zh"></script>
 </head>
 <body>
   <!-- Full-Bleed Wallpaper Layer (center transparent, sidebars frosted over it) -->
@@ -262,7 +262,7 @@
                 <span>界面圆角</span>
                 <span id="radius-value-badge" class="popover-value-badge tabular">16px</span>
               </div>
-              <input id="radius-slider" class="popover-slider" type="range" min="6" max="28" step="2" value="16" aria-label="调整界面圆角">
+              <input id="radius-slider" class="popover-slider" type="range" min="6" max="28" step="0.25" value="16" aria-label="调整界面圆角">
               <div class="popover-presets">
                 <button type="button" class="preset-btn" data-radius="10">利落</button>
                 <button type="button" class="preset-btn" data-radius="16">默认</button>
@@ -456,6 +456,7 @@
                   <div class="liquid-dd-option" role="option" data-val="doing"><span class="dot dot-doing"></span>处理中</div>
                   <div class="liquid-dd-option" role="option" data-val="waiting"><span class="dot dot-waiting"></span>等待客户</div>
                   <div class="liquid-dd-option" role="option" data-val="done"><span class="dot dot-done"></span>已完成</div>
+                  <div class="liquid-dd-option" role="option" data-val="muted"><span class="dot dot-muted"></span>已转交 / 停止追踪</div>
                 </div>
               </div>
               <button id="rec-submit" type="submit" class="btn btn-ink btn-sm">保存记录</button>
@@ -492,6 +493,13 @@
 
           <form id="ai-chat-form" class="ai-input-bar">
             <input id="ai-chat-input" type="text" class="input-plain" placeholder="输入问题，例如：客户要求的 EN 61800-5-1 需要注意什么？" autocomplete="off">
+            <div class="ai-model-dd-wrap">
+              <button id="btn-ai-model" class="btn btn-glass btn-sm ai-model-btn" type="button" title="切换 AI 模型" aria-haspopup="menu" aria-expanded="false">
+                <span id="ai-model-label">选择模型</span>
+                <svg class="dd-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>
+              </button>
+              <div id="ai-model-menu" class="lg-popover dropdown-menu ai-model-menu hidden" role="menu" aria-label="切换 AI 模型"></div>
+            </div>
             <button id="ai-chat-send" type="submit" class="btn btn-ink btn-sm">发送</button>
           </form>
         </div>
@@ -643,19 +651,19 @@
           </label>
           <div class="form-grid-2">
             <label class="field-group">
-              <span class="field-label">最大同步天数</span>
-              <input id="set-sync-days" type="number" min="1" max="365" class="input-plain" placeholder="30">
+              <span class="field-label">首次回溯天数</span>
+              <input id="set-sync-days" type="number" min="1" max="365" class="input-plain" placeholder="14">
             </label>
             <label class="field-group">
               <span class="field-label">每日自动整理时间</span>
               <input id="set-schedule-time" type="time" class="input-plain">
             </label>
           </div>
-          <label class="remember-pill">
-            <input id="set-unread-only" type="checkbox" checked>
-            <span class="switch-track"><span class="switch-thumb"></span></span>
-            <span class="remember-text">只整理未读邮件（已读但属于已有 Case 的后续回复仍会自动并入）</span>
+          <label class="field-group">
+            <span class="field-label">公司内部域名（逗号分隔，不自动建单）</span>
+            <input id="set-internal-domains" type="text" class="input-plain" placeholder="如：company.com, corp.local">
           </label>
+          <div class="hint-text">标星且主送我的外部邮件自动建单；活跃事项自动追踪双方往来（含已发送）。</div>
           <div id="mail-test-result" class="test-result hidden"></div>
           <div class="modal-foot">
             <button id="btn-test-mail" type="button" class="btn btn-glass btn-sm">测试连接</button>
@@ -678,8 +686,12 @@
           </label>
           <label class="field-group">
             <span class="field-label">模型名称</span>
-            <input id="set-llm-model" type="text" class="input-plain" placeholder="deepseek-chat">
+            <div class="input-action-row">
+              <input id="set-llm-model" type="text" class="input-plain" placeholder="deepseek-chat">
+              <button id="btn-fetch-models" type="button" class="btn btn-glass btn-sm">获取模型</button>
+            </div>
           </label>
+          <div id="llm-model-chips" class="llm-model-chips hidden" aria-label="可用模型列表"></div>
           <div id="llm-test-result" class="test-result hidden"></div>
           <div class="modal-foot">
             <button id="btn-test-llm" type="button" class="btn btn-glass btn-sm">测试模型</button>
@@ -743,6 +755,7 @@
                 </svg>
                 <span>导出全部 JSON</span>
               </a>
+              <button id="btn-reclean-bodies" type="button" class="btn btn-glass btn-sm">清洗历史正文</button>
               <button id="btn-seed-demo" type="button" class="btn btn-glass btn-sm">重新载入示例数据</button>
               <button id="btn-clear-data" type="button" class="btn btn-danger btn-sm">清空业务数据</button>
             </div>
@@ -788,8 +801,8 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="./bilal-lens.js?v=20261226y" defer></script>
-  <script src="./liquid-interactions.js?v=20261226y" defer></script>
-  <script src="./app.js?v=20261226y" defer></script>
+  <script src="./bilal-lens.js?v=20261226zh" defer></script>
+  <script src="./liquid-interactions.js?v=20261226zh" defer></script>
+  <script src="./app.js?v=20261226zh" defer></script>
 </body>
 </html>
