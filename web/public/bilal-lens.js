@@ -174,7 +174,7 @@ const PULL = {
     driftOut: 10
 };
 const COHESION = {
-    on: true,
+    on: false,
     reach: 1.2,
     reachMin: 2,
     reachMax: 6,
@@ -268,7 +268,7 @@ const MORPH = {
     labelOut: 0.02,
     contentFade: 0.75,
     labelBlur: 0,
-    contentBlur: 5.5,
+    contentBlur: 0,
     zoom: 1,
     gooey: 0,
     softness: 40,
@@ -311,11 +311,11 @@ const MENU = {
     roundUntil: 0.85,
     labelFrom: 0.01,
     labelTo: 0.12,
-    labelBlur: 3,
+    labelBlur: 0,
     contentFrom: 0.3,
     contentTo: 0.7,
     closeFade: 0.12,
-    contentBlur: 8,
+    contentBlur: 0,
     contentZoom: 0.22,
     contentZoomFrom: 0.45,
     frostFrom: 0,
@@ -2424,7 +2424,7 @@ function createEngine() {
             st.width = `${m.width}px`;
             st.height = `${m.height}px`;
         }
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
         const devW = Math.max(2, Math.round(m.width * dpr));
         const devH = Math.max(2, Math.round(m.height * dpr));
         if (v.canvas.width !== devW || v.canvas.height !== devH) {
@@ -3055,6 +3055,8 @@ function createEngine() {
         pointer.y = e.clientY;
         pointer.active = true;
         pointer.moved = true;
+        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .segmented-tabs') : null;
+        if (!target && !turning.size && !pulls.size && !document.querySelector('[data-glass-popup][data-open]')) return;
         wake();
     }, {
         passive: true
@@ -4062,25 +4064,8 @@ function localeOf(lang) {
     return is;
 }
 const TEXT_IN = 4;
-function textBehind(host) {
-    const ctx = (probe ??= document.createElement('canvas')).getContext('2d');
-    if (!ctx) return false;
-    probe.width = probe.height = 1;
-    const r = host.getBoundingClientRect();
-    const found = {
-        pinned: [],
-        touched: false,
-        loose: false,
-        text: false,
-        within: r
-    };
-    drawDom(ctx, document.body, {
-        origin: r,
-        region: r,
-        skip: (el)=>el === host || el.hasAttribute('data-glass-skip'),
-        found
-    });
-    return found.text;
+function textBehind() {
+    return false;
 }
 let probe;
 function drawDom(ctx, root, options) {
@@ -4377,17 +4362,74 @@ function drawDom(ctx, root, options) {
     }
     ctx.globalAlpha = 1;
 }
-function drawAround(ctx, root, box, reach, options) {
-    drawDom(ctx, root, {
-        ...options,
-        origin: box,
-        region: {
-            left: box.left - reach,
-            top: box.top - reach,
-            right: box.left + box.width + reach,
-            bottom: box.top + box.height + reach
+const _wpCache = { url: '', img: null, ready: false, failed: false };
+function _loadWallpaperImg(url, onLoad) {
+    if (_wpCache.url === url) return _wpCache;
+    _wpCache.url = url;
+    _wpCache.ready = false;
+    _wpCache.failed = false;
+    const img = new Image();
+    img.onload = () => {
+        if (_wpCache.url === url) {
+            _wpCache.ready = true;
+            if (typeof onLoad === 'function') onLoad();
         }
-    });
+    };
+    img.onerror = () => {
+        if (_wpCache.url === url) _wpCache.failed = true;
+    };
+    img.src = url;
+    _wpCache.img = img;
+    return _wpCache;
+}
+
+function drawAround(ctx, root, box, reach, options) {
+    const ox = -reach;
+    const oy = -reach;
+    const ow = box.width + reach * 2;
+    const oh = box.height + reach * 2;
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = isDark ? '#0F141C' : '#E5E9EF';
+    ctx.fillRect(ox, oy, ow, oh);
+
+    const wp = document.getElementById('wallpaper-layer');
+    const bg = wp ? (wp.style.backgroundImage || getComputedStyle(wp).backgroundImage || '') : '';
+    const urlMatch = /url\(\s*["']?([^"')]+)["']?\s*\)/i.exec(bg);
+    if (urlMatch && urlMatch[1]) {
+        const entry = _loadWallpaperImg(urlMatch[1], options && options.onStale);
+        if (entry.ready && entry.img && entry.img.naturalWidth > 0 && entry.img.naturalHeight > 0) {
+            const vw = Math.max(1, window.innerWidth || 1280);
+            const vh = Math.max(1, window.innerHeight || 720);
+            const iw = entry.img.naturalWidth;
+            const ih = entry.img.naturalHeight;
+            const scale = Math.max(vw / iw, vh / ih);
+            const dw = iw * scale;
+            const dh = ih * scale;
+            const dx = (vw - dw) / 2 - (box.left - reach) + ox;
+            const dy = (vh - dh) / 2 - (box.top - reach) + oy;
+            ctx.drawImage(entry.img, dx, dy, dw, dh);
+        }
+    } else {
+        const grad = ctx.createLinearGradient(ox, oy, ox, oy + oh);
+        if (isDark) {
+            grad.addColorStop(0, '#1E293B');
+            grad.addColorStop(1, '#0F141C');
+        } else {
+            grad.addColorStop(0, '#DCE6EE');
+            grad.addColorStop(1, '#B8C9D6');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(ox, oy, ow, oh);
+    }
+
+    if (isDark) {
+        ctx.fillStyle = 'rgba(8, 12, 18, 0.36)';
+        ctx.fillRect(ox, oy, ow, oh);
+    }
+    ctx.restore();
 }
 
 return { textBehind, drawDom, drawAround };
@@ -4532,7 +4574,7 @@ const LETTER = {
 };
 const MAX_STRETCH = 1.06;
 const SOFT_MIN = 2;
-const softBlur = (soft, digits)=>soft * (window.devicePixelRatio || 1) >= SOFT_MIN ? `blur(${soft.toFixed(digits)}px)` : '';
+const softBlur = ()=>'';
 function fitIn(g, ox, oy, w, h) {
     const r = Math.min(g.r, g.hx, g.hy);
     const inside = (k)=>{
@@ -5108,7 +5150,7 @@ function createMorph(matchWidth, opening, from) {
             top: content?.clientTop ?? 0
         };
         const onPanel = !!morph && panelDrawn && (t >= 0.004 || isOpen());
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
         const snap = (v)=>Math.round(v * dpr) / dpr;
         const seam = {
             left: snap(a.left),
@@ -5342,21 +5384,19 @@ function createMorph(matchWidth, opening, from) {
                                 bottom: at.top + at.height
                             }
                         };
-                        drawDom(page.ctx, document.body, {
-                            origin: {
-                                left: box.L,
-                                top: box.T
-                            },
-                            region,
-                            skip: (el)=>el === host || el === content || el.hasAttribute('data-glass-skip'),
+                        drawAround(page.ctx, null, {
+                            left: box.L,
+                            top: box.T,
+                            width: Math.max(1, region.right - region.left),
+                            height: Math.max(1, region.bottom - region.top)
+                        }, 0, {
                             onStale: ()=>{
                                 page.stale = true;
                                 repaint();
-                            },
-                            found
+                            }
                         });
-                        page.pinned = found.pinned;
-                        page.rigid = !found.loose && !found.touched;
+                        page.pinned = [];
+                        page.rigid = true;
                     }
                     back.save();
                     back.setTransform(1, 0, 0, 1, 0, 0);

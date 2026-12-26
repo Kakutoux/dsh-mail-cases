@@ -65,6 +65,30 @@
   // ========================================================================
   // 0. Video-2 Liquid Glass Bloom & Retract Overlay Closer
   // ========================================================================
+  const activePopovers = new Set();
+  const willChangeTimers = new WeakMap();
+
+  function withWillChange (el, ms = 280) {
+    if (!el || reducedMotion()) return;
+    const prev = willChangeTimers.get(el);
+    if (prev) clearTimeout(prev);
+    el.style.willChange = 'transform, opacity';
+    const timer = window.setTimeout(() => {
+      el.style.willChange = '';
+      willChangeTimers.delete(el);
+    }, ms);
+    willChangeTimers.set(el, timer);
+  }
+
+  function closeOtherPopovers (exceptEl) {
+    Array.from(activePopovers).forEach((el) => {
+      if (el === exceptEl) return;
+      const ctrl = gooeyPopovers.get(el);
+      if (ctrl && typeof ctrl.close === 'function') ctrl.close();
+      else if (el._lgSplitCtrl && typeof el._lgSplitCtrl.close === 'function') el._lgSplitCtrl.close();
+    });
+  }
+
   window.hideLiquidOverlay = function (el, isModal = false) {
     if (!el || el.classList.contains('hidden')) return;
     const modalEntry = activeGooeyModals.get(el);
@@ -94,6 +118,8 @@
       return;
     }
     if (el.classList.contains('is-closing')) return;
+    const card = isModal ? el.querySelector('.modal-card, .lightbox-card') : el;
+    if (card) withWillChange(card, isModal ? 240 : 200);
     el.classList.add('is-closing');
     window.setTimeout(() => {
       el.classList.remove('is-closing', 'is-gooey-modal');
@@ -101,17 +127,44 @@
     }, isModal ? 210 : 175);
   };
 
+  function setOriginFromTrigger (targetEl, triggerEl) {
+    if (!targetEl || !triggerEl) return;
+    const tr = triggerEl.getBoundingClientRect();
+    const pr = targetEl.getBoundingClientRect();
+    if (tr.width < 1 || tr.height < 1 || pr.width < 1 || pr.height < 1) return;
+    const tx = tr.left + tr.width / 2;
+    const ty = tr.top + tr.height / 2;
+    const px = pr.left + pr.width / 2;
+    const py = pr.top + pr.height / 2;
+    const ox = Math.max(-160, Math.min(160, Math.round((tx - px) * 0.25)));
+    const oy = Math.max(-120, Math.min(120, Math.round((ty - py) * 0.25)));
+    targetEl.style.setProperty('--bloom-ox', ox + 'px');
+    targetEl.style.setProperty('--bloom-oy', oy + 'px');
+    targetEl.style.transformOrigin = Math.round(Math.max(0, Math.min(pr.width, tx - pr.left))) + 'px ' +
+      Math.round(Math.max(0, Math.min(pr.height, ty - pr.top))) + 'px';
+  }
+
+  // Unified authentic WebGL2 Gooey SDF stretch for AI Assistant & Follow-up Card (same animation as Wallpaper)
   function openGooeySurface (panelEl, triggerEl, opts = {}) {
     if (!panelEl) return;
     panelEl.classList.add('open');
-    if (reducedMotion() || !triggerEl) return;
-    const gooey = getOrCreateGooey(triggerEl, opts.from || 'bottom');
-    if (!gooey) return;
-    activeGooeySurfaces.set(panelEl, { gooey, triggerEl });
-    try {
-      gooey.mountPanel(panelEl);
-    } catch {
-      activeGooeySurfaces.delete(panelEl);
+    if (triggerEl && !reducedMotion()) {
+      const gooey = getOrCreateGooey(triggerEl, opts.from || 'bottom');
+      if (gooey) {
+        activeGooeySurfaces.set(panelEl, { gooey, triggerEl });
+        try {
+          gooey.mountPanel(panelEl);
+          requestAnimationFrame(() => mountAllGlassButtons(panelEl));
+          return;
+        } catch {
+          activeGooeySurfaces.delete(panelEl);
+        }
+      }
+    }
+    activeGooeySurfaces.delete(panelEl);
+    withWillChange(panelEl, 300);
+    if (triggerEl && !reducedMotion()) {
+      setOriginFromTrigger(panelEl, triggerEl);
     }
     requestAnimationFrame(() => mountAllGlassButtons(panelEl));
   }
@@ -126,31 +179,50 @@
       activeGooeySurfaces.delete(panelEl);
       try {
         entry.gooey.closePanel(panelEl, () => {
+          panelEl.classList.remove('open');
           if (typeof onDone === 'function') onDone();
         });
         return;
       } catch {}
     }
     activeGooeySurfaces.delete(panelEl);
-    if (typeof onDone === 'function') onDone();
+    withWillChange(panelEl, 240);
+    panelEl.classList.remove('open');
+    if (typeof onDone === 'function') {
+      if (reducedMotion()) onDone();
+      else window.setTimeout(onDone, 220);
+    }
   }
 
+  // Unified authentic WebGL2 Gooey SDF stretch for Settings, Composer, Lightbox & Confirm modals
   function openGooeyModal (backdropEl, triggerEl, opts = {}) {
     if (!backdropEl) return;
     backdropEl.classList.remove('is-closing', 'hidden', 'is-gooey-modal');
     const card = backdropEl.querySelector('.modal-card, .lightbox-card');
-    if (!card || reducedMotion() || !triggerEl) return;
-    const tr = triggerEl.getBoundingClientRect();
-    if (tr.width < 1 || tr.height < 1) return;
-    const gooey = getOrCreateGooey(triggerEl, opts.from || 'top');
-    if (!gooey) return;
-    backdropEl.classList.add('is-gooey-modal');
-    activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
-    try {
-      gooey.mountPanel(card);
-    } catch {
-      activeGooeyModals.delete(backdropEl);
-      backdropEl.classList.remove('is-gooey-modal');
+    if (!card) return;
+    if (triggerEl && !reducedMotion()) {
+      const tr = triggerEl.getBoundingClientRect();
+      if (tr.width >= 1 && tr.height >= 1) {
+        const gooey = getOrCreateGooey(triggerEl, opts.from || 'top');
+        if (gooey) {
+          backdropEl.classList.add('is-gooey-modal');
+          activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
+          try {
+            gooey.mountPanel(card);
+            requestAnimationFrame(() => mountAllGlassButtons(backdropEl));
+            return;
+          } catch {
+            activeGooeyModals.delete(backdropEl);
+            backdropEl.classList.remove('is-gooey-modal');
+          }
+        }
+      }
+    }
+    card.style.removeProperty('--bloom-ox');
+    card.style.removeProperty('--bloom-oy');
+    withWillChange(card, 320);
+    if (triggerEl && !reducedMotion()) {
+      requestAnimationFrame(() => setOriginFromTrigger(card, triggerEl));
     }
     requestAnimationFrame(() => mountAllGlassButtons(backdropEl));
   }
@@ -191,7 +263,7 @@
   }
 
   // ========================================================================
-  // 0b. Gooey Liquid Stretch Popover / Menu Controller (Video 1 & 2)
+  // 0b. Authentic Pre-Warmed WebGL2 Gooey SDF Stretch (only 6 small popovers + follow-up card)
   // ========================================================================
   function getOrCreateGooey (triggerEl, from = 'top') {
     if (isLite()) return null;
@@ -217,13 +289,23 @@
 
     const from = opts.from || 'top';
     let closing = false;
+    let closeTimer = 0;
+
+    // Pre-warm the trigger once so clicking opens with 0ms cold-start
+    if (!reducedMotion()) {
+      requestAnimationFrame(() => getOrCreateGooey(triggerEl, from));
+    }
 
     function open () {
+      closeOtherPopovers(popoverEl);
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
       closing = false;
+      popoverEl.dataset.dropFrom = from;
       popoverEl.classList.remove('is-closing', 'hidden');
       triggerEl.setAttribute('aria-expanded', 'true');
-      const gooey = getOrCreateGooey(triggerEl, from);
-      if (gooey && !reducedMotion()) {
+      activePopovers.add(popoverEl);
+      const gooey = !reducedMotion() ? getOrCreateGooey(triggerEl, from) : null;
+      if (gooey) {
         try { gooey.mountPanel(popoverEl); } catch {}
       }
       if (typeof opts.onOpen === 'function') opts.onOpen();
@@ -233,6 +315,7 @@
     function close () {
       if (popoverEl.classList.contains('hidden') || closing) return;
       triggerEl.setAttribute('aria-expanded', 'false');
+      activePopovers.delete(popoverEl);
       const gooey = triggerEl._lgGooey;
       if (gooey && !reducedMotion()) {
         closing = true;
@@ -253,8 +336,10 @@
         return;
       }
       closing = true;
+      withWillChange(popoverEl, 200);
       popoverEl.classList.add('is-closing');
-      window.setTimeout(() => {
+      closeTimer = window.setTimeout(() => {
+        closeTimer = 0;
         closing = false;
         popoverEl.classList.remove('is-closing');
         popoverEl.classList.add('hidden');
@@ -508,11 +593,22 @@
       return best;
     }
 
+    let closeTimer = 0;
+
+    if (!reducedMotion()) {
+      requestAnimationFrame(() => getOrCreateGooey(triggerEl, 'bottom'));
+    }
+
     function open () {
+      closeOtherPopovers(menuEl);
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+      menuEl.dataset.dropFrom = 'bottom';
+      menuEl.classList.remove('is-closing');
       menuEl.classList.add('open');
       triggerEl.setAttribute('aria-expanded', 'true');
-      const gooey = getOrCreateGooey(triggerEl, 'bottom');
-      if (gooey && !reducedMotion()) {
+      activePopovers.add(menuEl);
+      const gooey = !reducedMotion() ? getOrCreateGooey(triggerEl, 'bottom') : null;
+      if (gooey) {
         try { gooey.mountPanel(menuEl); } catch {}
       }
       requestAnimationFrame(() => moveHighlight(activeIdx, true));
@@ -522,16 +618,26 @@
       if (!menuEl.classList.contains('open')) return;
       menuEl.classList.remove('dragging');
       triggerEl.setAttribute('aria-expanded', 'false');
+      activePopovers.delete(menuEl);
       const gooey = triggerEl._lgGooey;
       if (gooey && !reducedMotion()) {
         try {
           gooey.closePanel(menuEl, () => {
-            menuEl.classList.remove('open');
+            menuEl.classList.remove('is-closing', 'open');
           });
           return;
         } catch {}
       }
-      menuEl.classList.remove('open');
+      if (reducedMotion()) {
+        menuEl.classList.remove('is-closing', 'open');
+        return;
+      }
+      withWillChange(menuEl, 190);
+      menuEl.classList.add('is-closing');
+      closeTimer = window.setTimeout(() => {
+        closeTimer = 0;
+        menuEl.classList.remove('is-closing', 'open');
+      }, 165);
     }
 
     triggerEl.addEventListener('click', (e) => {
@@ -905,7 +1011,7 @@
 
     function commitOpacity (v) {
       document.documentElement.style.setProperty('--glass-alpha', (v / 100).toFixed(2));
-      document.documentElement.style.setProperty('--glass-blur-px', Math.round(16 + v * 0.34) + 'px');
+      document.documentElement.style.setProperty('--glass-blur-px', Math.round(12 + v * 0.12) + 'px');
     }
 
     function applyOpacity (val, immediate) {
@@ -1035,6 +1141,8 @@
     '.gooey-scope-trigger',
   ].join(', ');
 
+  // Re-enabled with drawDom eliminated, COHESION off, DPR capped <= 1.5, and idle pointer guard:
+  // every visible button now shares the EXACT crystal-clear Bilal WebGL2 [壁纸] liquid glass style!
   function mountAllGlassButtons (root) {
     if (isLite()) return;
     const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
@@ -1042,6 +1150,7 @@
     nodes.forEach((el) => {
       if (el._lgGooey) return;
       if (el.closest('.lg-seg-track')) return;
+      if (el.closest('.hidden')) return;
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return;
       const from = el.closest('.sidebar-footer, .center-dock, .record-float-panel, .ai-assistant-panel, .modal-foot')
@@ -1053,6 +1162,67 @@
 
   function eagerInitGooeyTriggers (root) {
     mountAllGlassButtons(root || document);
+  }
+
+  function initFresnelRimHighlight () {
+    if (isLite()) return;
+    let activeEl = null;
+    let activeRect = null;
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    function updateAngle () {
+      rafId = 0;
+      if (!activeEl || !activeRect) return;
+      const cx = activeRect.left + activeRect.width / 2;
+      const cy = activeRect.top + activeRect.height / 2;
+      const deg = (Math.atan2(lastY - cy, lastX - cx) * 180) / Math.PI + 90;
+      activeEl.style.setProperty('--rim-angle', deg.toFixed(1) + 'deg');
+    }
+
+    function clearActive () {
+      if (activeEl) {
+        activeEl.removeAttribute('data-rim-hot');
+        activeEl = null;
+        activeRect = null;
+      }
+    }
+
+    document.addEventListener('pointerover', (e) => {
+      if (isLite() || e.pointerType !== 'mouse') return;
+      const el = e.target && e.target.closest ? e.target.closest(GLASS_BUTTON_SEL) : null;
+      if (!el || el.closest('.lg-seg-track')) {
+        if (activeEl) clearActive();
+        return;
+      }
+      if (el === activeEl) return;
+      clearActive();
+      activeEl = el;
+      activeRect = el.getBoundingClientRect();
+      el.setAttribute('data-rim-hot', '1');
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!rafId) rafId = requestAnimationFrame(updateAngle);
+    }, { passive: true });
+
+    document.addEventListener('pointermove', (e) => {
+      if (!activeEl || e.pointerType !== 'mouse') return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!rafId) rafId = requestAnimationFrame(updateAngle);
+    }, { passive: true });
+
+    document.addEventListener('pointerout', (e) => {
+      if (!activeEl) return;
+      const related = e.relatedTarget;
+      if (!related || !activeEl.contains(related)) {
+        clearActive();
+      }
+    }, { passive: true });
+
+    document.addEventListener('pointerleave', clearActive, { passive: true });
+    window.addEventListener('scroll', clearActive, { passive: true, capture: true });
   }
 
   window.LiquidUI = {
@@ -1069,11 +1239,93 @@
     eagerInitGooeyTriggers,
   };
 
+  // ========================================================================
+  // 5. iPhone / iOS 26 Liquid Glass Interactive Toggle Switches
+  // ========================================================================
+  function initIosSwitches () {
+    const labels = document.querySelectorAll('.lite-switch, .remember-pill');
+    labels.forEach((label) => {
+      if (label._iosSwitchInit) return;
+      const input = label.querySelector('input[type="checkbox"]');
+      const track = label.querySelector('.lite-switch-track, .switch-track');
+      if (!input || !track) return;
+      label._iosSwitchInit = true;
+
+      const isLarge = track.classList.contains('lite-switch-track');
+      const travel = isLarge ? 20 : 18;
+      const dragTravel = isLarge ? 14 : 12;
+
+      let pointerId = -1;
+      let startX = 0;
+      let startChecked = false;
+      let dragged = false;
+      let suppressClick = false;
+      let lastPreview = false;
+
+      label.addEventListener('click', (e) => {
+        if (suppressClick) {
+          e.preventDefault();
+          e.stopPropagation();
+          suppressClick = false;
+        }
+      }, true);
+
+      track.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        pointerId = e.pointerId;
+        startX = e.clientX;
+        startChecked = input.checked;
+        lastPreview = startChecked;
+        dragged = false;
+        track.classList.add('is-pressing');
+        try { track.setPointerCapture(e.pointerId); } catch {}
+      });
+
+      track.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== pointerId) return;
+        const dx = e.clientX - startX;
+        if (!dragged && Math.abs(dx) < 4) return;
+        if (!dragged) {
+          dragged = true;
+          track.classList.add('is-dragging');
+        }
+        const base = startChecked ? travel : 0;
+        const rawX = Math.max(0, Math.min(dragTravel, base + dx));
+        track.style.setProperty('--switch-x', rawX.toFixed(1) + 'px');
+        lastPreview = rawX >= dragTravel * 0.5;
+        track.classList.toggle('is-preview-on', lastPreview);
+        track.classList.toggle('is-preview-off', !lastPreview);
+      });
+
+      function endPointer (e) {
+        if (e.pointerId !== pointerId) return;
+        pointerId = -1;
+        try { track.releasePointerCapture(e.pointerId); } catch {}
+        track.classList.remove('is-pressing', 'is-dragging', 'is-preview-on', 'is-preview-off');
+        track.style.removeProperty('--switch-x');
+        if (dragged) {
+          dragged = false;
+          suppressClick = true;
+          if (e.type === 'pointerup' && lastPreview !== input.checked) {
+            input.checked = lastPreview;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          window.setTimeout(() => { suppressClick = false; }, 120);
+        }
+      }
+
+      track.addEventListener('pointerup', endPointer);
+      track.addEventListener('pointercancel', endPointer);
+    });
+  }
+
   function boot () {
     initWallpaperManager();
     initAppearanceControls();
     initSearchScopeDropdown();
     initHeaderPopovers();
+    initFresnelRimHighlight();
+    initIosSwitches();
     requestAnimationFrame(() => mountAllGlassButtons(document));
   }
 

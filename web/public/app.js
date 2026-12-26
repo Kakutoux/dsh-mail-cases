@@ -281,7 +281,8 @@
     applyTheme(state.theme === 'dark' ? 'light' : 'dark');
   }
 
-  // ---------- Lightweight / Performance Mode (Isolated via Clean Reload) ----------
+  // ---------- Lightweight / Performance Mode (Smooth Transition + Isolated Reload) ----------
+  let modeSwitchPending = false;
   function applyLiteMode (enabled, notify = false) {
     const isLite = !!enabled;
     state.liteMode = isLite;
@@ -291,10 +292,34 @@
       localStorage.setItem(LITE_KEY, isLite ? '1' : '0');
     } catch {}
 
-    // When toggled by the user, reload cleanly so Normal Mode and Lite Mode stay 100% isolated
-    // (no leftover WebGL2 canvases, shadows, or paused observers crossing between modes).
+    // When toggled by the user, let the iPhone switch finish sliding, fade in a soft veil,
+    // and reload cleanly so Normal Mode and Lite Mode stay 100% isolated (and reopen Settings Account tab).
     if (notify) {
-      window.location.reload();
+      if (modeSwitchPending) return;
+      modeSwitchPending = true;
+      const settingsToggle = $('settings-lite-toggle');
+      if (settingsToggle) settingsToggle.checked = isLite;
+      const settingsModal = $('modal-settings');
+      try {
+        if (settingsModal && !settingsModal.classList.contains('hidden')) {
+          sessionStorage.setItem('mc_reopen_settings_tab', 'account');
+        }
+        sessionStorage.setItem('mc_mode_switching', isLite ? 'lite' : 'glass');
+      } catch {}
+
+      window.setTimeout(() => {
+        let veil = document.querySelector('.mode-switch-veil');
+        if (!veil) {
+          veil = document.createElement('div');
+          veil.className = 'mode-switch-veil';
+          document.body.appendChild(veil);
+        }
+        void veil.offsetWidth;
+        veil.classList.add('visible');
+        window.setTimeout(() => {
+          window.location.reload();
+        }, 230);
+      }, 240);
       return;
     }
 
@@ -618,6 +643,17 @@
     } else {
       errEl.classList.add('hidden');
     }
+    if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function') {
+      requestAnimationFrame(() => window.LiquidUI.mountAllGlassButtons($('login-view')));
+    }
+    try {
+      const m = sessionStorage.getItem('mc_mode_switching');
+      if (m) {
+        sessionStorage.removeItem('mc_mode_switching');
+        sessionStorage.removeItem('mc_reopen_settings_tab');
+        toast(m === 'lite' ? '已切换至轻量化模式' : '已恢复液态玻璃模式', 'info', 2200);
+      }
+    } catch {}
   }
 
   function showWorkbench (user) {
@@ -631,10 +667,44 @@
     if (window.LiquidUI) {
       requestAnimationFrame(() => {
         if (typeof window.LiquidUI.syncAllSegmented === 'function') window.LiquidUI.syncAllSegmented();
-        if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') window.LiquidUI.eagerInitGooeyTriggers();
+        if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') window.LiquidUI.eagerInitGooeyTriggers($('workbench-view'));
       });
     }
     refreshAll(true);
+
+    // Smoothly restore Settings -> Account tab after a Lite Mode switch reload
+    let switchedMode = '';
+    let reopenTab = '';
+    try {
+      switchedMode = sessionStorage.getItem('mc_mode_switching') || '';
+      reopenTab = sessionStorage.getItem('mc_reopen_settings_tab') || '';
+      sessionStorage.removeItem('mc_mode_switching');
+      sessionStorage.removeItem('mc_reopen_settings_tab');
+    } catch {}
+    if (reopenTab === 'account') {
+      requestAnimationFrame(() => {
+        loadSettings();
+        const modal = $('modal-settings');
+        if (modal) {
+          modal.classList.remove('is-closing', 'hidden');
+          document.querySelectorAll('#settings-tabs .lg-seg-option, #settings-tabs .seg-tab').forEach((t) => {
+            t.classList.toggle('active', (t.getAttribute('data-stab') || t.getAttribute('data-val')) === 'account');
+          });
+          document.querySelectorAll('.stab-panel').forEach((p) => {
+            p.classList.toggle('hidden', p.getAttribute('data-panel') !== 'account');
+          });
+          if (state.segControls && state.segControls.settings) {
+            state.segControls.settings.sync('account', { instant: true });
+          }
+          if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function') {
+            requestAnimationFrame(() => window.LiquidUI.mountAllGlassButtons(modal));
+          }
+        }
+      });
+    }
+    if (switchedMode) {
+      toast(switchedMode === 'lite' ? '已切换至轻量化模式' : '已恢复液态玻璃模式', 'info', 2200);
+    }
   }
 
   async function checkAuth () {
