@@ -216,31 +216,29 @@
     applyTheme(state.theme === 'dark' ? 'light' : 'dark');
   }
 
-  // ---------- Lightweight / Performance Mode ----------
+  // ---------- Lightweight / Performance Mode (Isolated via Clean Reload) ----------
   function applyLiteMode (enabled, notify = false) {
     const isLite = !!enabled;
     state.liteMode = isLite;
     const root = document.documentElement;
+
+    try {
+      localStorage.setItem(LITE_KEY, isLite ? '1' : '0');
+    } catch {}
+
+    // When toggled by the user, reload cleanly so Normal Mode and Lite Mode stay 100% isolated
+    // (no leftover WebGL2 canvases, shadows, or paused observers crossing between modes).
+    if (notify) {
+      window.location.reload();
+      return;
+    }
+
     if (isLite) {
       root.setAttribute('data-lite', 'true');
       root.classList.remove('has-smooth-corners');
     } else {
       root.removeAttribute('data-lite');
-      if (window.__mcSmoothCornersLoaded) {
-        root.classList.add('has-smooth-corners');
-      } else if (window.CSS && 'paintWorklet' in window.CSS) {
-        window.CSS.paintWorklet.addModule('./smooth-corners.js').then(() => {
-          window.__mcSmoothCornersLoaded = true;
-          if (root.getAttribute('data-lite') !== 'true') {
-            root.classList.add('has-smooth-corners');
-          }
-        }).catch(() => {});
-      }
     }
-
-    try {
-      localStorage.setItem(LITE_KEY, isLite ? '1' : '0');
-    } catch {}
 
     const titleText = isLite
       ? '当前：轻量化模式（点击恢复液态玻璃）'
@@ -254,20 +252,6 @@
     });
     const settingsToggle = $('settings-lite-toggle');
     if (settingsToggle) settingsToggle.checked = isLite;
-
-    if (window.__liquidGlassGL && typeof window.__liquidGlassGL.setEnabled === 'function') {
-      window.__liquidGlassGL.setEnabled(!isLite);
-    }
-    if (window.BilalGlass && typeof window.BilalGlass.setLite === 'function') {
-      window.BilalGlass.setLite(isLite);
-    }
-    if (!isLite && window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
-      requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers());
-    }
-
-    if (notify) {
-      toast(isLite ? '已开启轻量化模式' : '已恢复液态玻璃模式', 'info');
-    }
   }
 
   function toggleLiteMode () {
@@ -288,6 +272,9 @@
       window.LiquidUI.openGooeyModal(el, trigger, { from });
     } else {
       el.classList.remove('is-closing', 'hidden');
+      if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+        requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers(el));
+      }
     }
   }
 
@@ -374,7 +361,20 @@
     }
 
     if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
-      window.setTimeout(() => window.LiquidUI.syncAllSegmented(), 340);
+      window.setTimeout(() => {
+        window.LiquidUI.syncAllSegmented();
+        if (!state.liteMode) {
+          if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+            window.LiquidUI.eagerInitGooeyTriggers();
+          }
+          if (window.BilalGlass && typeof window.BilalGlass.getEngine === 'function') {
+            try {
+              const eng = window.BilalGlass.getEngine();
+              if (eng && typeof eng.invalidateAll === 'function') eng.invalidateAll();
+            } catch {}
+          }
+        }
+      }, 340);
     }
   }
 
@@ -1410,6 +1410,9 @@
           document.querySelectorAll('.stab-panel').forEach((p) => {
             p.classList.toggle('hidden', p.getAttribute('data-panel') !== val);
           });
+          if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+            requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers($('modal-settings')));
+          }
         });
       }
     }
@@ -1908,6 +1911,9 @@
       document.querySelectorAll('.stab-panel').forEach((p) => {
         p.classList.toggle('hidden', p.getAttribute('data-panel') !== key);
       });
+      if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+        requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers($('modal-settings')));
+      }
     });
 
     // Save Mail Settings

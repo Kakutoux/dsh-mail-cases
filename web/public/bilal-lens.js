@@ -336,10 +336,16 @@ const rgbCss = (c)=>`rgb(${Math.round(c[0] * 255)} ${Math.round(c[1] * 255)} ${M
 const isVisibleColor = (c)=>!!c && c !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(c) && !/\/\s*0\)$/.test(c);
 function surfaceColorOf(el) {
     for(let a = el; a; a = a.parentElement){
+        if (a.classList && a.classList.contains('modal-backdrop')) continue;
+        if (a.hasAttribute && a.hasAttribute('data-glass-popup')) {
+            return document.documentElement.getAttribute('data-theme') === 'dark'
+                ? 'rgb(24, 29, 38)'
+                : 'rgb(246, 248, 252)';
+        }
         const c = getComputedStyle(a).backgroundColor;
         if (isVisibleColor(c)) return c;
     }
-    return getComputedStyle(document.documentElement).colorScheme.includes('dark') ? 'black' : 'white';
+    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'rgb(24, 29, 38)' : 'rgb(246, 248, 252)';
 }
 const DESIGN_HEIGHT = 120;
 const DROP_NAMES = [
@@ -6789,11 +6795,11 @@ function setLite(enabled) {
     if (bilalEngine && typeof bilalEngine.setPaused === 'function') {
       bilalEngine.setPaused(true);
     }
-    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas').forEach((el) => {
+    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas, .bilal-popup-surface-canvas, .bilal-lens-canvas').forEach((el) => {
       el.style.display = 'none';
     });
   } else {
-    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas').forEach((el) => {
+    document.querySelectorAll('[data-glass-lens], .bilal-popup-anchor-canvas, .bilal-popup-surface-canvas, .bilal-lens-canvas').forEach((el) => {
       el.style.display = '';
     });
     if (!bilalInitialized) {

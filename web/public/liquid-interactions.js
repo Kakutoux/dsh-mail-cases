@@ -113,6 +113,7 @@
     } catch {
       activeGooeySurfaces.delete(panelEl);
     }
+    requestAnimationFrame(() => mountAllGlassButtons(panelEl));
   }
 
   function closeGooeySurface (panelEl, onDone) {
@@ -151,6 +152,7 @@
       activeGooeyModals.delete(backdropEl);
       backdropEl.classList.remove('is-gooey-modal');
     }
+    requestAnimationFrame(() => mountAllGlassButtons(backdropEl));
   }
 
   // Helper: Gliding Pill Hover Highlight inside dropdown menus (Video 1 & 2)
@@ -225,6 +227,7 @@
         try { gooey.mountPanel(popoverEl); } catch {}
       }
       if (typeof opts.onOpen === 'function') opts.onOpen();
+      requestAnimationFrame(() => mountAllGlassButtons(popoverEl));
     }
 
     function close () {
@@ -992,27 +995,35 @@
     }
   }
 
-  function eagerInitGooeyTriggers () {
+  const GLASS_BUTTON_SEL = [
+    '.btn',
+    '.icon-btn',
+    '.preset-btn',
+    '.ai-chip',
+    '.pill-choice',
+    '.theme-option',
+    '.liquid-dd-trigger',
+    '.gooey-scope-trigger',
+  ].join(', ');
+
+  function mountAllGlassButtons (root) {
     if (isLite()) return;
-    const specs = [
-      { id: 'btn-wallpaper-toggle', from: 'top' },
-      { id: 'btn-detail-more', from: 'top' },
-      { id: 'btn-appearance-toggle', from: 'bottom' },
-      { id: 'btn-filter-toggle', from: 'top' },
-      { id: 'btn-open-settings', from: 'bottom' },
-      { id: 'btn-new-case', from: 'top' },
-      { id: 'btn-open-record-panel', from: 'bottom' },
-      { id: 'btn-open-ai-panel', from: 'bottom' },
-      { id: 'btn-rec-status-split', from: 'bottom' },
-      { id: 'btn-search-scope', from: 'top' },
-    ];
-    specs.forEach(({ id, from }) => {
-      const el = document.getElementById(id);
-      if (!el || el._lgGooey) return;
+    const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
+    const nodes = scope.querySelectorAll(GLASS_BUTTON_SEL);
+    nodes.forEach((el) => {
+      if (el._lgGooey) return;
+      if (el.closest('.lg-seg-track')) return;
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return;
+      const from = el.closest('.sidebar-footer, .center-dock, .record-float-panel, .ai-assistant-panel, .modal-foot')
+        ? 'bottom'
+        : 'top';
       getOrCreateGooey(el, from);
     });
+  }
+
+  function eagerInitGooeyTriggers (root) {
+    mountAllGlassButtons(root || document);
   }
 
   window.LiquidUI = {
@@ -1025,89 +1036,16 @@
     openGooeyModal,
     attachMenuHoverGlide,
     syncAllSegmented,
+    mountAllGlassButtons,
     eagerInitGooeyTriggers,
   };
-
-  function initPointerGlassLight () {
-    const INTERACTIVE_SEL = [
-      '.btn',
-      '.icon-btn',
-      '.case-card',
-      '.lg-search-box',
-      '.lg-seg-track',
-      '.center-header',
-      '.flow-avatar',
-      '.lg-bubble-in',
-      '.lg-bubble-out',
-      '.lg-log-card',
-      '.intel-ask-card',
-      '.intel-sug-card',
-      '.ai-chip',
-      '.theme-option',
-      '.preset-btn',
-      '.pill-choice',
-      '.wallpaper-swatch',
-      '.sidebar-user-btn',
-      '.liquid-dd-trigger',
-      '.gooey-scope-trigger',
-      '.attach-chip',
-      '.sync-pill-btn',
-      '.bubble-mini-btn',
-      '.log-action-btn',
-      '.intel-action-link',
-    ].join(', ');
-
-    let activeEl = null;
-    let rafId = 0;
-    let lastX = 0;
-    let lastY = 0;
-
-    function applyLight () {
-      rafId = 0;
-      if (!activeEl || isLite()) return;
-      const r = activeEl.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return;
-      const mx = Math.round(((lastX - r.left) / r.width) * 1000) / 10;
-      const my = Math.round(((lastY - r.top) / r.height) * 1000) / 10;
-      activeEl.style.setProperty('--mx', Math.max(0, Math.min(100, mx)) + '%');
-      activeEl.style.setProperty('--my', Math.max(0, Math.min(100, my)) + '%');
-    }
-
-    document.addEventListener('pointermove', (e) => {
-      if (isLite()) {
-        if (activeEl) {
-          activeEl.classList.remove('is-lit');
-          activeEl = null;
-        }
-        return;
-      }
-      const target = e.target && e.target.closest ? e.target.closest(INTERACTIVE_SEL) : null;
-      if (target !== activeEl) {
-        if (activeEl) activeEl.classList.remove('is-lit');
-        activeEl = target;
-        if (activeEl) activeEl.classList.add('is-lit');
-      }
-      if (!activeEl) return;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (!rafId) rafId = requestAnimationFrame(applyLight);
-    }, { passive: true });
-
-    document.addEventListener('pointerleave', () => {
-      if (activeEl) {
-        activeEl.classList.remove('is-lit');
-        activeEl = null;
-      }
-    }, true);
-  }
 
   function boot () {
     initWallpaperManager();
     initAppearanceControls();
     initSearchScopeDropdown();
     initHeaderPopovers();
-    initPointerGlassLight();
-    requestAnimationFrame(() => eagerInitGooeyTriggers());
+    requestAnimationFrame(() => mountAllGlassButtons(document));
   }
 
   if (document.readyState === 'loading') {

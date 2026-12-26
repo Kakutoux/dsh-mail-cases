@@ -885,7 +885,7 @@ html[data-theme="dark"] .case-status-dot { border-color: #1A2029; }
   position: absolute;
   bottom: calc(100% + 10px);
   left: 0;
-  width: 244px;
+  width: 264px;
   padding: 13px 14px;
   z-index: 80;
 }
@@ -916,11 +916,13 @@ html[data-theme="dark"] .case-status-dot { border-color: #1A2029; }
 .popover-presets { display: flex; gap: 6px; }
 .preset-btn {
   flex: 1;
-  height: 24px;
-  border-radius: var(--radius-xs);
+  height: 26px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-control);
   background: var(--glass-control);
-  font-size: 11px;
+  font-size: 10.5px;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 .preset-btn:hover { background: var(--glass-control-hover); color: var(--text-primary); }
@@ -1767,13 +1769,14 @@ html[data-theme="dark"] .case-status-dot { border-color: #1A2029; }
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-control);
   background: var(--glass-control);
   font-size: 12.5px;
 }
-.theme-option.active { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.theme-option.active { border-color: rgba(15, 23, 42, 0.42); box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.28); }
+html[data-theme="dark"] .theme-option.active { border-color: rgba(241, 245, 249, 0.55); box-shadow: 0 0 0 1px rgba(241, 245, 249, 0.35); }
 .theme-swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(15, 23, 42, 0.14); }
 .swatch-light { background: linear-gradient(135deg, #FFFFFF 0%, #CBD5E1 100%); }
 .swatch-dark { background: linear-gradient(135deg, #334155 0%, #0F172A 100%); }
@@ -2088,13 +2091,11 @@ html[data-lite="true"] #wallpaper-layer {
 @keyframes lgCardEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.965);
-    filter: blur(4px);
+    transform: translate3d(0, 8px, 0) scale(0.975);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
-    filter: blur(0px);
   }
 }
 
@@ -2177,6 +2178,20 @@ html[data-lite="true"] #wallpaper-layer {
 [data-glass-anchor][data-glass-ready].btn-primary svg,
 [data-glass-anchor][data-glass-ready].btn-ink .ai-sparkle {
   color: var(--text-primary) !important;
+}
+[data-glass-anchor][data-glass-ready].btn-danger {
+  color: var(--danger) !important;
+}
+[data-glass-anchor][data-glass-ready].pill-choice.active,
+[data-glass-anchor][data-glass-ready].theme-option.active {
+  color: var(--text-primary) !important;
+  font-weight: 640;
+  border-radius: var(--radius-pill) !important;
+  box-shadow: inset 0 0 0 1.5px rgba(15, 23, 42, 0.42) !important;
+}
+html[data-theme="dark"] [data-glass-anchor][data-glass-ready].pill-choice.active,
+html[data-theme="dark"] [data-glass-anchor][data-glass-ready].theme-option.active {
+  box-shadow: inset 0 0 0 1.5px rgba(241, 245, 249, 0.55) !important;
 }
 
 /* ==========================================================================
@@ -2272,62 +2287,74 @@ html[data-theme="dark"] .case-card.active {
   border-color: rgba(255, 255, 255, 0.28);
 }
 
-/* Clearly visible cursor-following light/dark specular gradient (no washed-out overlay) */
-.is-lit:not([data-glass-popup]):not([data-glass-anchor][data-glass-ready])::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 2;
-  background:
-    radial-gradient(
-      circle 74px at var(--mx, 50%) var(--my, 50%),
-      rgba(255, 255, 255, 0.52) 0%,
-      rgba(255, 255, 255, 0.18) 38%,
-      rgba(15, 23, 42, 0.06) 78%,
-      rgba(15, 23, 42, 0.11) 100%
-    );
-  transition: opacity 140ms ease;
+/* Active state indicator compatible with WebGL2 glass anchors */
+[data-glass-anchor][data-glass-ready].lite-toggle-btn.is-active,
+[data-glass-anchor][data-glass-ready].trash-tab-btn.is-active {
+  background: transparent !important;
+  color: var(--dot-waiting) !important;
+  box-shadow: inset 0 0 0 1.5px var(--dot-waiting) !important;
 }
-.lg-bubble-in.is-lit::after,
-.lg-bubble-out.is-lit::after,
-.center-header.is-lit::after,
-.lg-log-card.is-lit::after {
-  background:
-    radial-gradient(
-      circle 190px at var(--mx, 50%) var(--my, 50%),
-      rgba(255, 255, 255, 0.34) 0%,
-      rgba(255, 255, 255, 0.10) 42%,
-      rgba(15, 23, 42, 0.04) 80%,
-      rgba(15, 23, 42, 0.09) 100%
-    );
+[data-glass-anchor][data-glass-ready].lite-toggle-btn.is-active svg,
+[data-glass-anchor][data-glass-ready].trash-tab-btn.is-active svg {
+  stroke: var(--dot-waiting) !important;
 }
-html[data-theme="dark"] .is-lit:not([data-glass-popup]):not([data-glass-anchor][data-glass-ready])::after {
-  background:
-    radial-gradient(
-      circle 82px at var(--mx, 50%) var(--my, 50%),
-      rgba(255, 255, 255, 0.28) 0%,
-      rgba(255, 255, 255, 0.09) 42%,
-      rgba(0, 0, 0, 0.10) 80%,
-      rgba(0, 0, 0, 0.20) 100%
-    );
+
+/* Lite mode cleanly restores crisp CSS button backgrounds over WebGL2 anchor overrides */
+html[data-lite="true"] [data-glass-anchor][data-glass-ready] {
+  background: var(--glass-control) !important;
+  border-color: var(--border-control) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
 }
-html[data-theme="dark"] .lg-bubble-in.is-lit::after,
-html[data-theme="dark"] .lg-bubble-out.is-lit::after,
-html[data-theme="dark"] .center-header.is-lit::after,
-html[data-theme="dark"] .lg-log-card.is-lit::after {
-  background:
-    radial-gradient(
-      circle 200px at var(--mx, 50%) var(--my, 50%),
-      rgba(255, 255, 255, 0.20) 0%,
-      rgba(255, 255, 255, 0.06) 44%,
-      rgba(0, 0, 0, 0.08) 82%,
-      rgba(0, 0, 0, 0.16) 100%
-    );
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].btn-ink,
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].btn-primary {
+  background: var(--ink) !important;
+  color: var(--text-inverse) !important;
+  border-color: transparent !important;
 }
-html[data-lite="true"] .is-lit::after {
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].btn-ink svg,
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].btn-primary svg,
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].btn-ink .ai-sparkle {
+  color: var(--text-inverse) !important;
+}
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].lite-toggle-btn.is-active,
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].trash-tab-btn.is-active {
+  background: var(--ink) !important;
+  color: var(--text-inverse) !important;
+  box-shadow: none !important;
+}
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].lite-toggle-btn.is-active svg,
+html[data-lite="true"] [data-glass-anchor][data-glass-ready].trash-tab-btn.is-active svg {
+  stroke: var(--text-inverse) !important;
+}
+
+/* Fix Lite Mode bugs from leftover bilal-lens.js canvases, shadow layers, transparent popups, and tab highlight */
+html[data-lite="true"] [data-glass-card-shadow],
+html[data-lite="true"] [data-glass-hold],
+html[data-lite="true"] .bilal-popup-surface-canvas,
+html[data-lite="true"] .bilal-popup-anchor-canvas,
+html[data-lite="true"] .bilal-lens-canvas,
+html[data-lite="true"] .bilal-lens-highlight,
+html[data-lite="true"] [data-glass-highlight] {
   display: none !important;
+}
+html[data-lite="true"] [data-glass-popup][data-glass-ready],
+html[data-lite="true"] .lg-popover,
+html[data-lite="true"] .modal-card,
+html[data-lite="true"] .record-float-panel,
+html[data-lite="true"] .ai-assistant-panel {
+  background: var(--glass-popover) !important;
+  border: 1px solid var(--border-control) !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16) !important;
+}
+html[data-lite="true"][data-theme="dark"] [data-glass-popup][data-glass-ready],
+html[data-lite="true"][data-theme="dark"] .lg-popover,
+html[data-lite="true"][data-theme="dark"] .modal-card,
+html[data-lite="true"][data-theme="dark"] .record-float-panel,
+html[data-lite="true"][data-theme="dark"] .ai-assistant-panel {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.50) !important;
+}
+html[data-lite="true"] .lg-seg-thumb {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10) !important;
 }
 
 /* ==========================================================================
