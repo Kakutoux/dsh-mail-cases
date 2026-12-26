@@ -6003,7 +6003,8 @@ function createMorph(matchWidth, opening, from) {
                 };
                 const x0 = s.seam.left - L;
                 const y0 = s.seam.top - T;
-                write(canvas, 'clip-path', s.parted || s.morph ? '' : `path(evenodd,"M0 0H${box.W}V${box.H}H0Z M${x0} ${y0}H${s.seam.right - L}V${s.seam.bottom - T}H${x0}Z")`);
+                const coversAnchor = a.left >= c.left - 2 && a.right <= c.right + 2 && a.top >= c.top - 2 && a.bottom <= c.bottom + 2;
+                write(canvas, 'clip-path', s.parted || s.morph || coversAnchor ? '' : `path(evenodd,"M0 0H${box.W}V${box.H}H0Z M${x0} ${y0}H${s.seam.right - L}V${s.seam.bottom - T}H${x0}Z")`);
                 if (cardShadow && s.blob) {
                     const bx = s.body.cx + s.blob.x;
                     const by = s.body.cy + s.blob.y;
@@ -6241,16 +6242,25 @@ function createMorph(matchWidth, opening, from) {
         if (finished) return;
         finished = true;
         morph.onLanded(null);
+        const surfCanvas = panelEl.querySelector(':scope > .bilal-popup-surface-canvas');
+        const shadowSpan = panelEl.querySelector(':scope > [data-glass-card-shadow]');
         if (detachPanel) { detachPanel(); detachPanel = null; }
+        if (surfCanvas) {
+          const sctx = surfCanvas.getContext('2d');
+          if (sctx) sctx.clearRect(0, 0, surfCanvas.width, surfCanvas.height);
+        }
+        if (shadowSpan) {
+          shadowSpan.style.opacity = '0';
+        }
+        if (onDone) onDone();
         panelEl.removeAttribute('data-open');
         panelEl.removeAttribute('data-ending-style');
-        if (onDone) onDone();
       };
       morph.onLanded(finish);
       panelEl.setAttribute('data-ending-style', '');
       morph.wake();
-      // Safety fallback (300ms for quick tempo) so UI never hangs if tab is hidden
-      window.setTimeout(finish, 310);
+      // Safety fallback (240ms for quick tempo) so UI never hangs or leaves a ghost box
+      window.setTimeout(finish, 240);
     }
 
     return {
@@ -6501,6 +6511,9 @@ function mountBilalGlassLens(root, glass = 'liquid') {
     active = true;
   };
 
+  let cachedOptions = null;
+  let cachedRootLeft = 0;
+
   const view = {
     canvas,
     ctx,
@@ -6512,7 +6525,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
       let goal = target;
       const dragging = dragX !== null || dragY !== null;
       if (dragging) {
-        const all = options();
+        const all = cachedOptions || options();
         const px = dragX ?? mx.x;
         const py = dragY ?? my.x;
         const near = nearest(px, py, all);
@@ -6692,20 +6705,20 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   classObs.observe(root, { subtree: true, attributes: true, attributeFilter: ['class'] });
 
   let downX = 0, downY = 0, moved = false;
-  const localX = (e) => e.clientX - root.getBoundingClientRect().left;
+  const localX = (e) => e.clientX - (cachedOptions ? cachedRootLeft : root.getBoundingClientRect().left);
   const localY = (e) => e.clientY - root.getBoundingClientRect().top;
 
   const appear = () => {
     holdTimer = 0;
     if (!pressed || active || !target || !view.visible) return;
-    const all = options();
+    const all = cachedOptions || options();
     if (!all.length) return;
     const x = dragX ?? downX;
     const y = dragY ?? downY;
     const near = nearest(x, y, all);
     if (!near) return;
     place(clampGoal(x, y, all, near, target.r));
-    bud.x = bud.v = 0;
+    bud.x = moved ? 1 : 0; bud.v = 0;
     press.x = 1; press.v = 0;
     apart = active = true;
     dragX = x; dragY = y;
@@ -6726,7 +6739,10 @@ function mountBilalGlassLens(root, glass = 'liquid') {
     if (e.pointerId !== finger) return;
     const x = localX(e);
     if (!moved && Math.abs(x - downX) < 4) return;
-    moved = true;
+    if (!moved) {
+      moved = true;
+      try { root.setPointerCapture(e.pointerId); } catch {}
+    }
     dragX = x;
     if (holdTimer) { clearTimeout(holdTimer); appear(); }
     engine.wake();
@@ -6735,6 +6751,7 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   const onUp = (e) => {
     if (e.pointerId !== finger) return;
     finger = -1;
+    try { root.releasePointerCapture(e.pointerId); } catch {}
     removeEventListener('pointermove', onMove);
     removeEventListener('pointerup', onUp);
     removeEventListener('pointercancel', onUp);
@@ -6742,13 +6759,14 @@ function mountBilalGlassLens(root, glass = 'liquid') {
     holdTimer = 0;
     pressed = false;
     if (moved && dragX !== null && e.type === 'pointerup') {
-      const near = nearest(dragX ?? mx.x, dragY ?? my.x);
+      const near = nearest(dragX ?? mx.x, dragY ?? my.x, cachedOptions || options());
       if (near && !near.el.querySelector('[data-glass-highlight]')) {
         near.el.click();
       } else {
         apart = false;
       }
     }
+    cachedOptions = null;
     if (apart) {
       if (e.type === 'pointercancel') leave();
       else graceTimer = window.setTimeout(leave, GRACE);
@@ -6770,6 +6788,8 @@ function mountBilalGlassLens(root, glass = 'liquid') {
     pressed = true;
     finger = e.pointerId;
     moved = false;
+    cachedRootLeft = root.getBoundingClientRect().left;
+    cachedOptions = options();
     downX = localX(e);
     downY = localY(e);
     const other = !active && !option.querySelector('[data-glass-highlight]') && !option.disabled;
@@ -6815,7 +6835,7 @@ function mountBilalGlassSwitch(labelEl) {
   const inset = 3;
   const minCenter = inset + thumbD / 2;
   const maxCenter = trackW - inset - thumbD / 2;
-  const padX = 14;
+  const padX = 22;
   const padY = 12;
 
   track.classList.add('has-bilal-switch');
@@ -6895,8 +6915,9 @@ function mountBilalGlassSwitch(labelEl) {
       const surfRgb = isDark ? [0.11, 0.14, 0.19] : [0.96, 0.97, 0.99];
       const box = track.getBoundingClientRect();
       const unit = (thumbD / OPTION_UNITS);
-      const swellW = 1 + 0.24 * p;
-      const swellH = 1 + 0.28 * p;
+      const speedBoost = Math.min(0.28, Math.abs(mx.v) * 0.0014);
+      const swellW = 1 + 0.44 * p + speedBoost;
+      const swellH = Math.max(0.84, 1 + 0.06 * p - speedBoost * 0.32);
       const hx = (thumbD / 2) * swellW;
       const hy = (thumbD / 2) * swellH;
       return {
