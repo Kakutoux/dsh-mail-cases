@@ -1,0 +1,26 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+# Local & persisted data (never bake into image)
+data/
+web/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.key
+.secret.key
+
+# Tests, logs, temp & Windows helpers
+test/
+node_modules/
+*.log
+*.tmp
+tmp/
+web/start.bat
+README.md
+web/README-WEB.md

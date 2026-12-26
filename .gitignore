@@ -23,5 +23,6 @@ files/
 *.tmp
 tmp/
 
-# 独立 Web 版本机数据（数据库、会话密钥、上传附件）
+# 独立 Web 版与 Docker 持久化本机数据（数据库、会话密钥、上传附件、壁纸）
+/data/
 web/data/

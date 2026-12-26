@@ -1,0 +1,25 @@
+services:
+  mail-cases:
+    build: .
+    container_name: mail-cases
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Shanghai
+      HOST: 0.0.0.0
+      PORT: 3680
+      MAIL_DATA_DIR: /app/data
+    ports:
+      # 对外暴露统一入口端口 3680（前后端同进程单镜像）
+      # 若宿主机前挂 Nginx / Caddy 反代 HTTPS，可改为 "127.0.0.1:3680:3680"
+      - "3680:3680"
+    volumes:
+      # 持久化数据库（cases.db + WAL/SHM）、附件（files/）与壁纸目录（wallpapers/）
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
