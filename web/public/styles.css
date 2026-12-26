@@ -1443,9 +1443,15 @@ html[data-theme="dark"] .case-status-dot { border-color: #1A2029; }
   touch-action: none;
   z-index: 90;
 }
+.liquid-dd-menu:not(.open) {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
 .liquid-dd-menu.open {
-  opacity: 1;
-  pointer-events: auto;
+  display: block;
+  opacity: 1 !important;
+  pointer-events: auto !important;
   transform: translateY(0) scale(1);
 }
 .liquid-dd-highlight {
