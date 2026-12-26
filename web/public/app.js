@@ -687,12 +687,7 @@
         const modal = $('modal-settings');
         if (modal) {
           modal.classList.remove('is-closing', 'hidden');
-          document.querySelectorAll('#settings-tabs .lg-seg-option, #settings-tabs .seg-tab').forEach((t) => {
-            t.classList.toggle('active', (t.getAttribute('data-stab') || t.getAttribute('data-val')) === 'account');
-          });
-          document.querySelectorAll('.stab-panel').forEach((p) => {
-            p.classList.toggle('hidden', p.getAttribute('data-panel') !== 'account');
-          });
+          switchSettingsTab('account', false);
           if (state.segControls && state.segControls.settings) {
             state.segControls.settings.sync('account', { instant: true });
           }
@@ -704,6 +699,119 @@
     }
     if (switchedMode) {
       toast(switchedMode === 'lite' ? '已切换至轻量化模式' : '已恢复液态玻璃模式', 'info', 2200);
+    }
+  }
+
+  const SETTINGS_TAB_ORDER = { mail: 0, llm: 1, account: 2 };
+  let currentSettingsTab = 'mail';
+  let settingsResizeTimer = 0;
+  let settingsResizeHandler = null;
+
+  function switchSettingsTab (val, animate = true) {
+    if (!val || !(val in SETTINGS_TAB_ORDER)) return;
+    const modal = $('modal-settings');
+    if (!modal) return;
+    const body = modal.querySelector('.modal-body');
+    const card = modal.querySelector('.modal-card');
+    const prevTab = currentSettingsTab;
+    const panels = Array.from(modal.querySelectorAll('.stab-panel'));
+    const nextPanel = panels.find((p) => p.getAttribute('data-panel') === val);
+
+    document.querySelectorAll('#settings-tabs .lg-seg-option, #settings-tabs .seg-tab').forEach((t) => {
+      const k = t.getAttribute('data-stab') || t.getAttribute('data-val');
+      t.classList.toggle('active', k === val);
+    });
+
+    if (prevTab === val && nextPanel && !nextPanel.classList.contains('hidden')) {
+      return;
+    }
+
+    currentSettingsTab = val;
+    const isReduced = document.documentElement.getAttribute('data-lite') === 'true'
+      || !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const shouldAnimate = animate && !isReduced && !modal.classList.contains('hidden') && !!body;
+
+    // Cancel any in-flight height transition cleanly (rapid tab switching)
+    if (settingsResizeTimer) {
+      clearTimeout(settingsResizeTimer);
+      settingsResizeTimer = 0;
+    }
+    if (body && settingsResizeHandler) {
+      body.removeEventListener('transitionend', settingsResizeHandler);
+      settingsResizeHandler = null;
+    }
+
+    const fromHeight = shouldAnimate ? body.getBoundingClientRect().height : 0;
+
+    panels.forEach((p) => {
+      p.classList.remove('stab-enter-right', 'stab-enter-left');
+      p.classList.toggle('hidden', p !== nextPanel);
+    });
+
+    const mountModalButtons = () => {
+      if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
+        requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers(modal));
+      }
+    };
+
+    if (shouldAnimate) {
+      body.classList.remove('is-resizing');
+      body.style.height = '';
+      body.scrollTop = 0;
+      const toHeight = body.getBoundingClientRect().height;
+
+      let deferMount = false;
+      if (Math.abs(toHeight - fromHeight) >= 1) {
+        deferMount = true;
+        body.style.height = fromHeight.toFixed(1) + 'px';
+        void body.offsetHeight;
+        body.classList.add('is-resizing');
+        body.style.height = toHeight.toFixed(1) + 'px';
+
+        const finishResize = () => {
+          if (settingsResizeTimer) {
+            clearTimeout(settingsResizeTimer);
+            settingsResizeTimer = 0;
+          }
+          if (settingsResizeHandler) {
+            body.removeEventListener('transitionend', settingsResizeHandler);
+            settingsResizeHandler = null;
+          }
+          body.classList.remove('is-resizing');
+          body.style.height = '';
+          mountModalButtons();
+        };
+        settingsResizeHandler = (e) => {
+          if (e.target === body && e.propertyName === 'height') finishResize();
+        };
+        body.addEventListener('transitionend', settingsResizeHandler);
+        settingsResizeTimer = window.setTimeout(finishResize, 300);
+      } else {
+        body.style.height = '';
+      }
+
+      if (nextPanel) {
+        const dirClass = SETTINGS_TAB_ORDER[val] >= SETTINGS_TAB_ORDER[prevTab]
+          ? 'stab-enter-right'
+          : 'stab-enter-left';
+        void nextPanel.offsetWidth;
+        nextPanel.classList.add(dirClass);
+        const onAnimEnd = (e) => {
+          if (e.target !== nextPanel) return;
+          nextPanel.classList.remove('stab-enter-right', 'stab-enter-left');
+          nextPanel.removeEventListener('animationend', onAnimEnd);
+        };
+        nextPanel.addEventListener('animationend', onAnimEnd);
+      }
+
+      if (!deferMount) mountModalButtons();
+    } else if (body) {
+      body.classList.remove('is-resizing');
+      body.style.height = '';
+      body.scrollTop = 0;
+      mountModalButtons();
+    } else {
+      mountModalButtons();
     }
   }
 
@@ -1435,6 +1543,8 @@
     if ($('btn-open-settings')) {
       $('btn-open-settings').addEventListener('click', () => {
         loadSettings();
+        const settingsBody = $('modal-settings') && $('modal-settings').querySelector('.modal-body-scroll');
+        if (settingsBody) settingsBody.scrollTop = 0;
         openModal('modal-settings', $('btn-open-settings'));
         if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
           requestAnimationFrame(() => window.LiquidUI.syncAllSegmented());
@@ -1552,12 +1662,7 @@
       const settingsTrack = $('settings-tabs');
       if (settingsTrack) {
         state.segControls.settings = window.LiquidUI.initDraggableSegmentedControl(settingsTrack, (val) => {
-          document.querySelectorAll('.stab-panel').forEach((p) => {
-            p.classList.toggle('hidden', p.getAttribute('data-panel') !== val);
-          });
-          if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
-            requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers($('modal-settings')));
-          }
+          switchSettingsTab(val, true);
         });
       }
     }
@@ -2049,16 +2154,7 @@
     $('settings-tabs').addEventListener('click', (e) => {
       const tab = e.target.closest('[data-stab]');
       if (!tab) return;
-      const key = tab.getAttribute('data-stab');
-      document.querySelectorAll('#settings-tabs .seg-tab').forEach((t) => {
-        t.classList.toggle('active', t === tab);
-      });
-      document.querySelectorAll('.stab-panel').forEach((p) => {
-        p.classList.toggle('hidden', p.getAttribute('data-panel') !== key);
-      });
-      if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
-        requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers($('modal-settings')));
-      }
+      switchSettingsTab(tab.getAttribute('data-stab'), true);
     });
 
     // Save Mail Settings

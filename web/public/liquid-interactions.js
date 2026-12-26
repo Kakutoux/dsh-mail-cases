@@ -1202,7 +1202,7 @@
     document.addEventListener('pointerover', (e) => {
       if (isLite() || e.pointerType !== 'mouse') return;
       const el = e.target && e.target.closest ? e.target.closest(GLASS_BUTTON_SEL) : null;
-      if (!el || el.closest('.lg-seg-track')) {
+      if (!el || el.closest('.lg-seg-track') || (el.hasAttribute('data-glass-anchor') && el.hasAttribute('data-glass-ready'))) {
         if (activeEl) clearActive();
         return;
       }

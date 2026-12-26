@@ -5977,6 +5977,7 @@ function createMorph(matchWidth, opening, from) {
         content = el;
         holdEl = hold;
         const page = panelPage = newPage();
+        const isModal = !!el.closest('.modal-backdrop');
         const view = {
             canvas,
             ctx,
@@ -5987,7 +5988,7 @@ function createMorph(matchWidth, opening, from) {
             lens: (refresh)=>{
                 if (refresh) readColours();
                 const s = shape();
-                if (!s?.c || s.t < 0.004 && !isOpen()) {
+                if (!s?.c || (isModal && !s.blob) || s.t < 0.004 && !isOpen()) {
                     panelDrawn = false;
                     return null;
                 }
@@ -6004,7 +6005,7 @@ function createMorph(matchWidth, opening, from) {
                 const x0 = s.seam.left - L;
                 const y0 = s.seam.top - T;
                 const coversAnchor = a.left >= c.left - 2 && a.right <= c.right + 2 && a.top >= c.top - 2 && a.bottom <= c.bottom + 2;
-                write(canvas, 'clip-path', s.parted || s.morph || coversAnchor ? '' : `path(evenodd,"M0 0H${box.W}V${box.H}H0Z M${x0} ${y0}H${s.seam.right - L}V${s.seam.bottom - T}H${x0}Z")`);
+                write(canvas, 'clip-path', s.parted || s.morph || coversAnchor || isModal ? '' : `path(evenodd,"M0 0H${box.W}V${box.H}H0Z M${x0} ${y0}H${s.seam.right - L}V${s.seam.bottom - T}H${x0}Z")`);
                 if (cardShadow && s.blob) {
                     const bx = s.body.cx + s.blob.x;
                     const by = s.body.cy + s.blob.y;
@@ -6012,7 +6013,7 @@ function createMorph(matchWidth, opening, from) {
                     write(cardShadow, 'border-radius', `${s.blob.r.toFixed(1)}px`);
                     write(cardShadow, 'opacity', s.out.toFixed(3));
                 }
-                const alone = s.parted && s.blob && !s.grow ? {
+                const alone = (s.parted || isModal) && s.blob && !s.grow ? {
                     cx: s.body.cx + s.blob.x - box.L,
                     cy: s.body.cy + s.blob.y - box.T,
                     hx: s.blob.hx,
@@ -6041,7 +6042,7 @@ function createMorph(matchWidth, opening, from) {
                     top: T - c.top - s.edge.top
                 };
                 return {
-                    ...lensFor(box, s, page, dirty, s.parted ? 1 : s.morph ? s.card : 0),
+                    ...lensFor(box, s, page, dirty, s.parted ? 1 : (isModal || s.morph) ? s.card : 0),
                     ...alone,
                     lightOf,
                     left: L - c.left - s.edge.left,
