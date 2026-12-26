@@ -145,6 +145,7 @@
   }
 
   // Unified authentic WebGL2 Gooey SDF stretch for AI Assistant & Follow-up Card (same animation as Wallpaper)
+  // Defer inner button mounting until after the 300ms stretch lands so Frame 1 stays silky 60fps.
   function openGooeySurface (panelEl, triggerEl, opts = {}) {
     if (!panelEl) return;
     panelEl.classList.add('open');
@@ -154,7 +155,9 @@
         activeGooeySurfaces.set(panelEl, { gooey, triggerEl });
         try {
           gooey.mountPanel(panelEl);
-          requestAnimationFrame(() => mountAllGlassButtons(panelEl));
+          window.setTimeout(() => {
+            if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
+          }, 300);
           return;
         } catch {
           activeGooeySurfaces.delete(panelEl);
@@ -166,7 +169,9 @@
     if (triggerEl && !reducedMotion()) {
       setOriginFromTrigger(panelEl, triggerEl);
     }
-    requestAnimationFrame(() => mountAllGlassButtons(panelEl));
+    window.setTimeout(() => {
+      if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
+    }, 300);
   }
 
   function closeGooeySurface (panelEl, onDone) {
@@ -195,6 +200,7 @@
   }
 
   // Unified authentic WebGL2 Gooey SDF stretch for Settings, Composer, Lightbox & Confirm modals
+  // Defer inner button mounting until after the 300ms stretch lands so Frame 1 stays silky 60fps.
   function openGooeyModal (backdropEl, triggerEl, opts = {}) {
     if (!backdropEl) return;
     backdropEl.classList.remove('is-closing', 'hidden', 'is-gooey-modal');
@@ -209,7 +215,9 @@
           activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
           try {
             gooey.mountPanel(card);
-            requestAnimationFrame(() => mountAllGlassButtons(backdropEl));
+            window.setTimeout(() => {
+              if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
+            }, 300);
             return;
           } catch {
             activeGooeyModals.delete(backdropEl);
@@ -224,7 +232,9 @@
     if (triggerEl && !reducedMotion()) {
       requestAnimationFrame(() => setOriginFromTrigger(card, triggerEl));
     }
-    requestAnimationFrame(() => mountAllGlassButtons(backdropEl));
+    window.setTimeout(() => {
+      if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
+    }, 300);
   }
 
   // Helper: Gliding Pill Hover Highlight inside dropdown menus (Video 1 & 2)
@@ -1271,6 +1281,7 @@
       }, true);
 
       track.addEventListener('pointerdown', (e) => {
+        if (track.classList.contains('has-bilal-switch') && !isLite()) return;
         if (e.button !== 0 && e.pointerType === 'mouse') return;
         pointerId = e.pointerId;
         startX = e.clientX;
@@ -1289,7 +1300,7 @@
           dragged = true;
           track.classList.add('is-dragging');
         }
-        const base = startChecked ? travel : 0;
+        const base = startChecked ? dragTravel : 0;
         const rawX = Math.max(0, Math.min(dragTravel, base + dx));
         track.style.setProperty('--switch-x', rawX.toFixed(1) + 'px');
         lastPreview = rawX >= dragTravel * 0.5;

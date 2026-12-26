@@ -537,11 +537,11 @@ html[data-theme="dark"] .switch-track.is-preview-on {
 html[data-theme="dark"] .switch-track.is-preview-off {
   background: rgba(120, 120, 128, 0.34) !important;
 }
-.remember-pill input:checked + .switch-track .switch-thumb { transform: translateX(18px); }
-.switch-track.is-pressing .switch-thumb,
-.remember-pill:active .switch-thumb { width: 25px; }
-.remember-pill input:checked + .switch-track.is-pressing .switch-thumb,
-.remember-pill:active input:checked + .switch-track .switch-thumb { transform: translateX(13px); }
+.remember-pill input:checked + .switch-track:not(.is-dragging):not(.is-pressing) .switch-thumb { transform: translateX(18px); }
+.switch-track.is-pressing:not(.is-dragging) .switch-thumb,
+.remember-pill:active .switch-track:not(.is-dragging) .switch-thumb { width: 25px; }
+.remember-pill input:checked + .switch-track.is-pressing:not(.is-dragging) .switch-thumb,
+.remember-pill:active input:checked + .switch-track:not(.is-dragging) .switch-thumb { transform: translateX(13px); }
 html:not([data-lite="true"]) .switch-track.is-pressing .switch-thumb,
 html:not([data-lite="true"]) .remember-pill:active .switch-thumb,
 html:not([data-lite="true"]) .switch-track.is-dragging .switch-thumb {
@@ -1929,11 +1929,11 @@ html[data-theme="dark"] .lite-switch-track.is-preview-on {
 html[data-theme="dark"] .lite-switch-track.is-preview-off {
   background: rgba(120, 120, 128, 0.34) !important;
 }
-.lite-switch input:checked + .lite-switch-track::after { transform: translateX(20px); }
-.lite-switch-track.is-pressing::after,
-.lite-switch:active .lite-switch-track::after { width: 30px; }
-.lite-switch input:checked + .lite-switch-track.is-pressing::after,
-.lite-switch:active input:checked + .lite-switch-track::after { transform: translateX(14px); }
+.lite-switch input:checked + .lite-switch-track:not(.is-dragging):not(.is-pressing)::after { transform: translateX(20px); }
+.lite-switch-track.is-pressing:not(.is-dragging)::after,
+.lite-switch:active .lite-switch-track:not(.is-dragging)::after { width: 30px; }
+.lite-switch input:checked + .lite-switch-track.is-pressing:not(.is-dragging)::after,
+.lite-switch:active input:checked + .lite-switch-track:not(.is-dragging)::after { transform: translateX(14px); }
 html:not([data-lite="true"]) .lite-switch-track.is-pressing::after,
 html:not([data-lite="true"]) .lite-switch:active .lite-switch-track::after,
 html:not([data-lite="true"]) .lite-switch-track.is-dragging::after {
@@ -1956,6 +1956,17 @@ html[data-lite="true"] .switch-track.is-dragging .switch-thumb {
   transition: none;
   background: #FFFFFF;
   transform: translateX(var(--switch-x, 0px));
+}
+html:not([data-lite="true"]) .lite-switch-track[data-glass-moving]::after,
+html:not([data-lite="true"]) .switch-track[data-glass-moving] .switch-thumb {
+  opacity: 0 !important;
+}
+html:not([data-lite="true"]) .lite-switch-track.has-bilal-switch,
+html:not([data-lite="true"]) .switch-track.has-bilal-switch {
+  overflow: visible;
+}
+html[data-lite="true"] .bilal-switch-canvas {
+  display: none !important;
 }
 
 /* Smooth Mode-Switch Transition Veil (prevents jarring reload flash) */

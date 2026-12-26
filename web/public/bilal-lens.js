@@ -2424,7 +2424,9 @@ function createEngine() {
             st.width = `${m.width}px`;
             st.height = `${m.height}px`;
         }
-        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        const area = Math.max(1, m.width * m.height);
+        const areaCap = Math.sqrt(240000 / area);
+        const dpr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, 1.5, areaCap));
         const devW = Math.max(2, Math.round(m.width * dpr));
         const devH = Math.max(2, Math.round(m.height * dpr));
         if (v.canvas.width !== devW || v.canvas.height !== devH) {
@@ -2438,7 +2440,7 @@ function createEngine() {
         let p;
         let layers;
         const fronted = !!r && r.paint.length > 1;
-        const skip = backSkipOf(m, dpr);
+        const skip = area > 160000 ? Math.max(backSkipOf(m, dpr), 1) : backSkipOf(m, dpr);
         const part = r?.part ? partOf(v, m, dpr, devW, devH, skip) : null;
         if (r) {
             p = painted.get(v);
@@ -3055,7 +3057,7 @@ function createEngine() {
         pointer.y = e.clientY;
         pointer.active = true;
         pointer.moved = true;
-        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .segmented-tabs') : null;
+        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .segmented-tabs, .has-bilal-switch') : null;
         if (!target && !turning.size && !pulls.size && !document.querySelector('[data-glass-popup][data-open]')) return;
         wake();
     }, {
@@ -6798,6 +6800,237 @@ function mountBilalGlassLens(root, glass = 'liquid') {
   return { sync };
 }
 
+function mountBilalGlassSwitch(labelEl) {
+  const engine = getGlassEngine();
+  if (!engine || !labelEl) return null;
+  if (labelEl._bilalSwitchCtrl) return labelEl._bilalSwitchCtrl;
+  const input = labelEl.querySelector('input[type="checkbox"]');
+  const track = labelEl.querySelector('.lite-switch-track, .switch-track');
+  if (!input || !track) return null;
+
+  const isLarge = track.classList.contains('lite-switch-track');
+  const trackW = isLarge ? 50 : 44;
+  const trackH = isLarge ? 30 : 26;
+  const thumbD = isLarge ? 24 : 20;
+  const inset = 3;
+  const minCenter = inset + thumbD / 2;
+  const maxCenter = trackW - inset - thumbD / 2;
+  const padX = 14;
+  const padY = 12;
+
+  track.classList.add('has-bilal-switch');
+  track.style.position = 'relative';
+  track.style.overflow = 'visible';
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'bilal-lens-canvas bilal-switch-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  canvas.style.cssText = 'position:absolute;top:0;left:0;z-index:4;pointer-events:none;max-width:none;';
+  track.appendChild(canvas);
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const mx = { x: input.checked ? maxCenter : minCenter, v: 0 };
+  const press = { x: 0, v: 0 };
+  let active = false;
+  let pressed = false;
+  let dragging = false;
+  let finger = -1;
+  let downX = 0;
+  let startCenter = mx.x;
+  let dragCenter = mx.x;
+  let suppressClick = false;
+  let targetX = input.checked ? maxCenter : minCenter;
+
+  const progressOf = (x) => clamp((x - minCenter) / Math.max(1, maxCenter - minCenter), 0, 1);
+
+  const start = () => {
+    if (active) return;
+    active = true;
+    track.dataset.glassMoving = '';
+    engine.wake();
+  };
+
+  const stop = () => {
+    active = false;
+    pressed = false;
+    dragging = false;
+    delete track.dataset.glassMoving;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    view.dirty = false;
+    engine.wake();
+  };
+
+  const view = {
+    canvas,
+    ctx,
+    visible: true,
+    dirty: false,
+    repaint: false,
+    held: false,
+    step: (dt) => {
+      if (!active) return false;
+      const goal = dragging ? dragCenter : targetX;
+      const spring = dragging ? SPRINGS.drag : SPRINGS.slide;
+      const a = stepSpring(mx, goal, spring, dt);
+      const e = stepSpring(press, pressed ? 1 : 0, SPRINGS.press, dt);
+      const moving = a || e;
+      if (!moving && !pressed && !dragging) {
+        stop();
+        return false;
+      }
+      return moving;
+    },
+    lens: () => {
+      if (!active) return null;
+      const p = clamp(press.x, -0.1, 1.15);
+      const pc = clamp(press.x);
+      const prog = progressOf(mx.x);
+      const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      const offRgb = isDark ? [0.34, 0.36, 0.40] : [0.76, 0.78, 0.80];
+      const onRgb = isDark ? [0.19, 0.82, 0.35] : [0.20, 0.78, 0.35];
+      const trackRgb = mixRgb(offRgb, onRgb, prog);
+      const surfRgb = isDark ? [0.11, 0.14, 0.19] : [0.96, 0.97, 0.99];
+      const box = track.getBoundingClientRect();
+      const unit = (thumbD / OPTION_UNITS);
+      const swellW = 1 + 0.24 * p;
+      const swellH = 1 + 0.28 * p;
+      const hx = (thumbD / 2) * swellW;
+      const hy = (thumbD / 2) * swellH;
+      return {
+        left: -padX,
+        top: -padY,
+        width: trackW + padX * 2,
+        height: trackH + padY * 2,
+        unit,
+        cx: padX + mx.x,
+        cy: padY + trackH / 2,
+        hx,
+        hy,
+        radius: 999,
+        bodyX: 0,
+        bevel: lerp(OPTION_UNITS * 0.42, 62 * OPTICS, pc),
+        shadow: 0.18 * lerp(0.65, 1, pc),
+        shadowSoftness: 30 * OPTICS,
+        shadowOffset: 16 * OPTICS,
+        strength: Math.max(0.28, pc),
+        color: [1, 1, 1],
+        surface: surfRgb,
+        edgeClear: 0,
+        refraction: {
+          paint: (back) => {
+            back.save();
+            back.translate(padX, padY);
+            // Draw pill track background with live-interpolated iOS green/gray color
+            const r = trackH / 2;
+            back.beginPath();
+            back.roundRect(0, 0, trackW, trackH, r);
+            back.fillStyle = rgbCss(trackRgb);
+            back.fill();
+            // Subtle inner highlight along track rim for realistic liquid refraction
+            back.strokeStyle = isDark ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.65)';
+            back.lineWidth = 1;
+            back.stroke();
+            back.restore();
+          },
+          refract: lerp(10, 40, pc) * OPTICS,
+          magnify: 0.18 * pc,
+          dispersion: 0.20 * pc,
+          blurCenter: lerp(0.25, 1.8, pc),
+          blurEdge: lerp(1.2, 2.4, pc),
+          frost: 0.35 * pc,
+        },
+        cursorLight: true,
+        pointerLight: true,
+        screenX: box.left + mx.x,
+        screenY: box.top + trackH / 2,
+      };
+    },
+    drawn: () => {
+      if (active) track.dataset.glassMoving = '';
+    },
+    lost: () => stop(),
+  };
+
+  labelEl.addEventListener('click', (e) => {
+    if (suppressClick) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressClick = false;
+    }
+  }, true);
+
+  track.addEventListener('pointerdown', (e) => {
+    if (document.documentElement.getAttribute('data-lite') === 'true') return;
+    if ((e.button !== 0 && e.pointerType === 'mouse') || finger !== -1 || reduced.matches) return;
+    finger = e.pointerId;
+    pressed = true;
+    dragging = false;
+    downX = e.clientX;
+    startCenter = active ? mx.x : (input.checked ? maxCenter : minCenter);
+    mx.x = startCenter;
+    dragCenter = startCenter;
+    targetX = input.checked ? maxCenter : minCenter;
+    try { track.setPointerCapture(e.pointerId); } catch {}
+    start();
+    engine.wake();
+  });
+
+  track.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== finger) return;
+    const dx = e.clientX - downX;
+    if (!dragging && Math.abs(dx) < 3) return;
+    dragging = true;
+    dragCenter = clamp(startCenter + dx, minCenter, maxCenter);
+    const prevProg = progressOf(dragCenter) >= 0.5;
+    track.classList.toggle('is-preview-on', prevProg);
+    track.classList.toggle('is-preview-off', !prevProg);
+    engine.wake();
+  });
+
+  const endDrag = (e) => {
+    if (e.pointerId !== finger) return;
+    finger = -1;
+    try { track.releasePointerCapture(e.pointerId); } catch {}
+    pressed = false;
+    track.classList.remove('is-preview-on', 'is-preview-off');
+    if (dragging) {
+      const nextChecked = progressOf(dragCenter) >= 0.5;
+      dragging = false;
+      suppressClick = true;
+      targetX = nextChecked ? maxCenter : minCenter;
+      if (e.type === 'pointerup' && nextChecked !== input.checked) {
+        input.checked = nextChecked;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      window.setTimeout(() => { suppressClick = false; }, 120);
+    } else {
+      targetX = input.checked ? maxCenter : minCenter;
+    }
+    engine.wake();
+  };
+
+  track.addEventListener('pointerup', endDrag);
+  track.addEventListener('pointercancel', endDrag);
+
+  input.addEventListener('change', () => {
+    if (document.documentElement.getAttribute('data-lite') === 'true') return;
+    const nextGoal = input.checked ? maxCenter : minCenter;
+    if (!dragging) {
+      targetX = nextGoal;
+      start();
+      engine.wake();
+    }
+  });
+
+  engine.add(view);
+  const ctrl = { sync: () => { if (!active) { mx.x = targetX = input.checked ? maxCenter : minCenter; } } };
+  labelEl._bilalSwitchCtrl = ctrl;
+  return ctrl;
+}
+
 let bilalInitialized = false;
 let bilalEngine = null;
 
@@ -6814,6 +7047,9 @@ function initAllBilalLenses() {
   targets.forEach((el) => {
     const c = mountBilalGlassLens(el, 'liquid');
     if (c) controllers.push(c);
+  });
+  document.querySelectorAll('.lite-switch, .remember-pill').forEach((el) => {
+    mountBilalGlassSwitch(el);
   });
 
   ['modal-settings', 'workbench-view', 'detail-content'].forEach((id) => {
@@ -6856,6 +7092,7 @@ function setLite(enabled) {
 window.BilalGlass = {
   getEngine: getGlassEngine,
   mountLens: mountBilalGlassLens,
+  mountSwitch: mountBilalGlassSwitch,
   attachGooeyTrigger: PopupModule.attachGooeyTrigger,
   setLite,
 };
