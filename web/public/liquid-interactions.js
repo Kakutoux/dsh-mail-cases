@@ -644,16 +644,19 @@
     menu.id = 'search-scope-menu';
     menu.className = 'lg-popover gooey-select-menu hidden';
     menu.setAttribute('role', 'listbox');
-    menu.innerHTML =
-      '<span class="dd-glide-pill" aria-hidden="true"></span>' +
-      Array.from(selectEl.options)
-        .map((opt) =>
-          '<button type="button" class="gooey-select-option" role="option" data-val="' +
-          opt.value.replace(/"/g, '&quot;') + '">' +
-          opt.textContent.trim() +
-          '</button>'
-        )
-        .join('');
+    const glidePill = document.createElement('span');
+    glidePill.className = 'dd-glide-pill';
+    glidePill.setAttribute('aria-hidden', 'true');
+    menu.appendChild(glidePill);
+    Array.from(selectEl.options).forEach((opt) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gooey-select-option';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('data-val', opt.value);
+      btn.textContent = opt.textContent.trim();
+      menu.appendChild(btn);
+    });
     document.body.appendChild(menu);
 
     const pill = menu.querySelector('.dd-glide-pill');
@@ -752,12 +755,14 @@
     layer.style.backgroundPosition = 'center';
   }
 
+  const SAFE_WALLPAPER_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
   function loadSavedWallpaper () {
     try {
       const raw = localStorage.getItem(WALLPAPER_KEY);
       if (!raw) return { type: 'preset', id: BUILTIN_WALLPAPERS[0].id };
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.type === 'custom' && typeof parsed.dataUrl === 'string') {
+      if (parsed && parsed.type === 'custom' && typeof parsed.dataUrl === 'string' && SAFE_WALLPAPER_DATA_URL_RE.test(parsed.dataUrl)) {
         return parsed;
       }
       if (parsed && parsed.type === 'preset' && parsed.id) {
@@ -774,7 +779,7 @@
     const fileInput = document.getElementById('wallpaper-file-input');
 
     const current = loadSavedWallpaper();
-    if (current.type === 'custom' && current.dataUrl) {
+    if (current.type === 'custom' && SAFE_WALLPAPER_DATA_URL_RE.test(current.dataUrl)) {
       applyWallpaperCss('url("' + current.dataUrl + '") center / cover no-repeat');
     } else {
       const found = BUILTIN_WALLPAPERS.find((w) => w.id === current.id) || BUILTIN_WALLPAPERS[0];
@@ -808,10 +813,28 @@
       });
     }
 
+    const MAX_WALLPAPER_BYTES = 5 * 1024 * 1024;
+    const ALLOWED_WP_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const ALLOWED_WP_EXT = /\.(jpe?g|png|webp)$/i;
+    const notifyWp = (msg, kind) => {
+      if (typeof window.__mcToast === 'function') window.__mcToast(msg, kind || 'error');
+    };
+
     if (fileInput) {
       fileInput.addEventListener('change', () => {
         const file = fileInput.files && fileInput.files[0];
+        fileInput.value = '';
         if (!file) return;
+        const mime = String(file.type || '').toLowerCase();
+        const name = String(file.name || '');
+        if (!ALLOWED_WP_MIMES.has(mime) || !ALLOWED_WP_EXT.test(name)) {
+          notifyWp('仅支持上传 jpg / png / webp 格式壁纸（已禁用 svg）', 'error');
+          return;
+        }
+        if (file.size > MAX_WALLPAPER_BYTES) {
+          notifyWp('壁纸图片不能超过 5MB', 'error');
+          return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
           const dataUrl = String(reader.result || '');
@@ -824,18 +847,24 @@
             canvas.height = Math.max(1, Math.round(img.height * scale));
             const ctx = canvas.getContext('2d');
             if (ctx) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            let finalUrl = dataUrl;
+            let finalUrl = '';
             try { finalUrl = canvas.toDataURL('image/jpeg', 0.84); } catch {}
+            if (!SAFE_WALLPAPER_DATA_URL_RE.test(finalUrl)) {
+              notifyWp('壁纸图片解析失败，请更换 jpg / png / webp 文件', 'error');
+              return;
+            }
             applyWallpaperCss('url("' + finalUrl + '") center / cover no-repeat');
             renderGrid('');
             try {
               localStorage.setItem(WALLPAPER_KEY, JSON.stringify({ type: 'custom', dataUrl: finalUrl }));
-            } catch {}
+            } catch {
+              notifyWp('本地存储空间不足，壁纸仅本次生效', 'warn');
+            }
           };
+          img.onerror = () => notifyWp('壁纸图片无法解析', 'error');
           img.src = dataUrl;
         };
         reader.readAsDataURL(file);
-        fileInput.value = '';
       });
     }
 

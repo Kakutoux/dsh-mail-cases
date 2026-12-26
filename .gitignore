@@ -3,10 +3,22 @@ node_modules/
 .DS_Store
 Thumbs.db
 
+# 环境变量与密钥（绝不提交真实配置）
+.env
+.env.*
+!.env.example
+*.key
+.secret.key
+
 # 本机数据（正常不在这里，但防止误放）
 cases.db
 cases.db-wal
 cases.db-shm
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 files/
 *.tmp
 tmp/

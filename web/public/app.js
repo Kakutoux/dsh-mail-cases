@@ -86,6 +86,68 @@
       .replace(/'/g, '&#39;');
   }
 
+  const ALLOWED_HTML_TAGS = new Set([
+    'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'del',
+    'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'hr',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'span', 'div',
+    'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  ]);
+  const ALLOWED_STATUS_SET = new Set(['todo', 'doing', 'waiting', 'done']);
+  const ALLOWED_SOURCE_SET = new Set(['email', 'wechat', 'qq', 'other']);
+
+  function safeUrl (rawUrl) {
+    const u = String(rawUrl ?? '').trim();
+    if (!u) return '';
+    if (u.startsWith('/') || u.startsWith('#')) return u;
+    try {
+      const parsed = new URL(u, window.location.origin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+        return parsed.href;
+      }
+    } catch {}
+    return '';
+  }
+
+  // 零依赖 HTML 消毒函数（防御纵深：当前邮件正文仅走纯文本 escapeHtml，如未来需渲染 HTML 可直接调用）
+  function sanitizeHtml (dirty) {
+    const raw = String(dirty ?? '');
+    if (!raw) return '';
+    if (typeof DOMParser === 'undefined') return escapeHtml(raw);
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+    const cleanNode = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return document.createTextNode(node.textContent || '');
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return document.createDocumentFragment();
+      const tag = node.tagName.toLowerCase();
+      if (!ALLOWED_HTML_TAGS.has(tag)) {
+        if (['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'noscript', 'template'].includes(tag)) {
+          return document.createDocumentFragment();
+        }
+        const frag = document.createDocumentFragment();
+        Array.from(node.childNodes).forEach((child) => frag.appendChild(cleanNode(child)));
+        return frag;
+      }
+      const el = document.createElement(tag);
+      if (tag === 'a') {
+        const href = safeUrl(node.getAttribute('href'));
+        if (href) {
+          el.setAttribute('href', href);
+          el.setAttribute('target', '_blank');
+          el.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
+      Array.from(node.childNodes).forEach((child) => el.appendChild(cleanNode(child)));
+      return el;
+    };
+    const out = document.createElement('div');
+    Array.from(doc.body.childNodes).forEach((child) => out.appendChild(cleanNode(child)));
+    return out.innerHTML;
+  }
+
+  // 对外保留统一安全工具引用（防止死代码并便于后续扩展）
+  window.__mcSanitizeHtml = sanitizeHtml;
+
   function formatTime (iso) {
     if (!iso) return '';
     const d = new Date(iso);
@@ -113,8 +175,10 @@
   }
 
   function isImageMime (mime, name) {
-    if (mime && String(mime).startsWith('image/')) return true;
-    return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(String(name || ''));
+    const m = String(mime || '').toLowerCase().split(';')[0].trim();
+    if (m === 'image/svg+xml') return false;
+    if (m && /^image\/(png|jpeg|jpg|gif|webp|bmp)$/.test(m)) return true;
+    return /\.(png|jpe?g|gif|webp|bmp)$/i.test(String(name || ''));
   }
 
   function dateLabel (dateStr) {
@@ -166,6 +230,7 @@
       window.setTimeout(() => el.remove(), 220);
     }, duration);
   }
+  window.__mcToast = toast;
 
   // ---------- Confirm Modal ----------
   function confirmDialog (title, message, okLabel = '确认') {
@@ -542,6 +607,7 @@
   function showLogin (errorMsg = '') {
     stopPolling();
     state.user = null;
+    if ($('login-password')) $('login-password').value = '';
     $('app-splash').classList.add('hidden');
     $('workbench-view').classList.add('hidden');
     $('login-view').classList.remove('hidden');
@@ -710,28 +776,30 @@
     const ordered = visibleCases.slice().sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
 
     container.innerHTML = ordered.map((c) => {
-      const isActive = Number(c.id) === Number(state.selectedId);
-      const st = c.status || 'todo';
+      const cid = Number(c.id) || 0;
+      const pendingNum = Number(c.pendingCount) || 0;
+      const isActive = cid === Number(state.selectedId);
+      const st = ALLOWED_STATUS_SET.has(c.status) ? c.status : 'todo';
       const customer = c.customer || c.fromAddrs || '未知客户';
       const title = (c.title || '（无标题）').trim();
       const companyOrSub = c.fromAddrs || (SOURCE_LABEL[c.source] || '其他');
       const init = initialsOf(customer);
 
       return (
-        '<article class="case-card' + (isActive ? ' active' : '') + '" data-case-id="' + c.id + '" tabindex="0" role="button" aria-pressed="' + String(isActive) + '" title="' + escapeHtml(customer + ' · ' + title) + '">' +
+        '<article class="case-card' + (isActive ? ' active' : '') + '" data-case-id="' + cid + '" tabindex="0" role="button" aria-pressed="' + String(isActive) + '" title="' + escapeHtml(customer + ' · ' + title) + '">' +
         '<div class="case-avatar-wrap">' +
         '<span class="case-avatar">' + escapeHtml(init) + '</span>' +
-        '<span class="case-status-dot dot-' + escapeHtml(st) + '" title="' + escapeHtml(STATUS_LABEL[st] || st) + '"></span>' +
+        '<span class="case-status-dot dot-' + st + '" title="' + escapeHtml(STATUS_LABEL[st] || st) + '"></span>' +
         '</div>' +
         '<div class="case-card-body">' +
         '<div class="case-card-top">' +
         '<span class="case-card-name">' + escapeHtml(customer) + '</span>' +
-        '<button type="button" class="pin-btn' + (c.pinned ? ' pinned' : '') + '" data-pin-id="' + c.id + '" data-pinned="' + (c.pinned ? '1' : '0') + '" title="' + (c.pinned ? '取消置顶' : '置顶') + '">' + ICON_PIN + '</button>' +
+        '<button type="button" class="pin-btn' + (c.pinned ? ' pinned' : '') + '" data-pin-id="' + cid + '" data-pinned="' + (c.pinned ? '1' : '0') + '" title="' + (c.pinned ? '取消置顶' : '置顶') + '">' + ICON_PIN + '</button>' +
         '</div>' +
         '<div class="case-card-title">' + escapeHtml(title) + '</div>' +
         '<div class="case-card-sub">' +
         '<span class="case-card-company">' + escapeHtml(companyOrSub) + '</span>' +
-        (Number(c.pendingCount) > 0 ? '<span class="pending-dot" title="有 ' + c.pendingCount + ' 封待整理"></span>' : '') +
+        (pendingNum > 0 ? '<span class="pending-dot" title="有 ' + pendingNum + ' 封待整理"></span>' : '') +
         '</div>' +
         '</div>' +
         '</article>'
@@ -786,7 +854,7 @@
     if ($('detail-empty')) $('detail-empty').classList.add('hidden');
     if ($('detail-content')) $('detail-content').classList.remove('hidden');
 
-    const src = c.source || 'email';
+    const src = ALLOWED_SOURCE_SET.has(c.source) ? c.source : 'other';
     const srcBadge = $('detail-source-badge');
     if (srcBadge) {
       srcBadge.className = 'source-badge ' + src;
@@ -794,11 +862,11 @@
     }
 
     // Read-only status pill (dot + label)
-    const st = c.status || 'todo';
+    const st = ALLOWED_STATUS_SET.has(c.status) ? c.status : 'todo';
     const stPill = $('detail-status-pill');
     if (stPill) {
       stPill.className = 'header-status-pill status-' + st;
-      stPill.innerHTML = '<span class="dot dot-' + escapeHtml(st) + '"></span><span class="status-text">' + escapeHtml(STATUS_LABEL[st] || st) + '</span>';
+      stPill.innerHTML = '<span class="dot dot-' + st + '"></span><span class="status-text">' + escapeHtml(STATUS_LABEL[st] || st) + '</span>';
     }
 
     const pendingCount = state.selectedMessages.filter((m) => m.analysisState !== 'done').length;
@@ -894,6 +962,7 @@
     listEl.innerHTML = items.map((item) => {
       if (item.type === 'rec') {
         const r = item.data;
+        const rid = Number(r.id) || 0;
         const kindLabel = r.kind === 'status' ? '状态变更' : '内部跟进';
         return (
           '<div class="flow-row flow-center">' +
@@ -904,8 +973,8 @@
           '<span class="log-time tabular">' + escapeHtml(formatBubbleTime(r.at)) + '</span>' +
           '</div>' +
           '<div class="log-card-actions">' +
-          (r.kind !== 'status' ? '<button type="button" class="log-action-btn" data-edit-record="' + r.id + '">编辑</button>' : '') +
-          '<button type="button" class="log-action-btn danger" data-del-record="' + r.id + '" title="删除此记录">×</button>' +
+          (r.kind !== 'status' ? '<button type="button" class="log-action-btn" data-edit-record="' + rid + '">编辑</button>' : '') +
+          '<button type="button" class="log-action-btn danger" data-del-record="' + rid + '" title="删除此记录">×</button>' +
           '</div>' +
           '</div>' +
           '<div class="log-action-text">' + escapeHtml(r.action || '') + '</div>' +
@@ -917,6 +986,7 @@
       }
 
       const m = item.data;
+      const mid = Number(m.id) || 0;
       const out = isOutgoingMessage(m);
       const hasZh = !!(m.bodyZh && m.bodyZh.trim());
       const hasOrig = !!(m.bodyText && m.bodyText.trim());
@@ -947,7 +1017,7 @@
             return '<button type="button" class="attach-chip" data-preview-url="' + escapeHtml(url) + '" data-preview-name="' + escapeHtml(a.name || '图片') + '">' +
               ICON_CLIP + '<span>' + escapeHtml(a.name || '图片') + '</span></button>';
           }
-          return '<a class="attach-chip" href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' +
+          return '<a class="attach-chip" href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer" download>' +
             ICON_CLIP + '<span>' + escapeHtml(a.name || '附件') + '</span></a>';
         }).join('') + '</div>';
       } else if (mailNames.length) {
@@ -962,8 +1032,8 @@
 
       const actionsHtml =
         '<div class="bubble-hover-actions">' +
-        (canSplit ? '<button type="button" class="bubble-mini-btn" data-split-msg="' + m.id + '" title="拆出为独立 Case">拆出</button>' : '') +
-        '<button type="button" class="bubble-mini-btn danger" data-delete-msg="' + m.id + '" title="删除此消息">删除</button>' +
+        (canSplit ? '<button type="button" class="bubble-mini-btn" data-split-msg="' + mid + '" title="拆出为独立 Case">拆出</button>' : '') +
+        '<button type="button" class="bubble-mini-btn danger" data-delete-msg="' + mid + '" title="删除此消息">删除</button>' +
         '</div>';
 
       const timePill = '<span class="lg-time-pill tabular">' + escapeHtml(formatBubbleTime(m.receivedAt)) + '</span>';
@@ -1119,7 +1189,9 @@
         $('set-imap-port').value = data.imapPort || 993;
         $('set-email').value = data.email || '';
         $('set-auth-code').value = '';
-        $('set-auth-code').placeholder = data.hasAuthCode ? '已保存授权码（留空保持不变）' : '请输入客户端授权码';
+        $('set-auth-code').placeholder = data.hasAuthCode
+          ? ('已保存：' + (data.authCodeMasked || '****') + '（留空保持不变）')
+          : '请输入客户端授权码';
         $('set-sync-days').value = data.syncDays || 30;
         $('set-schedule-time').value = data.scheduleTime || '08:30';
         $('set-unread-only').checked = data.unreadOnly !== false;
@@ -1132,7 +1204,9 @@
     if (!llm) return;
     $('set-llm-base').value = llm.baseUrl || llm.apiBase || '';
     $('set-llm-key').value = '';
-    $('set-llm-key').placeholder = (llm.hasApiKey || llm.hasKey) ? '已保存 API Key（留空保持不变）' : 'sk-…';
+    $('set-llm-key').placeholder = (llm.hasApiKey || llm.hasKey)
+      ? ('已保存：' + (llm.apiKeyMasked || '****') + '（留空保持不变）')
+      : 'sk-…';
     $('set-llm-model').value = llm.model || '';
   }
 
@@ -1192,6 +1266,7 @@
           body: { username, password, remember },
         });
         if (ok && data && data.ok !== false) {
+          $('login-password').value = '';
           toast('欢迎回来，' + username, 'ok');
           showWorkbench(data.user || { username });
         } else if (status === 429) {
@@ -1933,7 +2008,7 @@
       if (ok && data && data.ok) {
         toast('邮箱配置已保存', 'ok');
         $('set-auth-code').value = '';
-        await loadSummary();
+        await Promise.all([loadSummary(), loadSettings()]);
       } else {
         toast((data && data.error) || '保存失败', 'error');
       }
@@ -1977,7 +2052,7 @@
       if (ok && data && data.ok !== false) {
         toast('AI 模型配置已保存', 'ok');
         $('set-llm-key').value = '';
-        await loadSummary();
+        await Promise.all([loadSummary(), loadSettings()]);
       } else {
         toast((data && data.error) || '保存模型配置失败', 'error');
       }

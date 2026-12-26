@@ -1,6 +1,8 @@
 // dsh-mail-cases 独立 Web 服务器（零第三方依赖，纯 ESM，Node.js 22.5+ / 24）。
 // 启动：node web/server.js  或双击 web/start.bat
 
+import './env.js'
+import crypto from 'node:crypto'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,6 +20,8 @@ import {
   buildSessionCookie,
   buildClearSessionCookie,
   createRateLimiter,
+  loadOrCreateSecretKey,
+  maskSecret,
 } from './auth.js'
 import { analyzeMail, testLlmConnection, chatWithCase } from './llm.js'
 
@@ -27,8 +31,9 @@ const __dirname = path.dirname(__filename)
 // ---------- 配置 ----------
 
 const VERSION = '1.0.0-web'
+const IS_PROD = process.env.NODE_ENV === 'production'
 const PORT = Math.max(1, Math.min(65535, Number(process.env.PORT) || 3860))
-const HOST = process.env.HOST || '0.0.0.0'
+const HOST = process.env.HOST || (IS_PROD ? '127.0.0.1' : '0.0.0.0')
 
 // 提示：将环境变量 MAIL_DATA_DIR 指向 %LOCALAPPDATA%\dsh-mail-cases
 // 即可直接与桌面版 DSH 插件共享同一个 SQLite 数据库（cases.db）和附件目录（files/）。
@@ -37,8 +42,33 @@ const DB_FILE = path.join(DATA_DIR, 'cases.db')
 const FILES_DIR = path.join(DATA_DIR, 'files')
 const PUBLIC_DIR = path.join(__dirname, 'public')
 
-const INIT_ADMIN_USER = String(process.env.INIT_ADMIN_USER || 'admin').trim() || 'admin'
-const INIT_ADMIN_PASS = String(process.env.INIT_ADMIN_PASS || 'admin123')
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1'
+const COOKIE_SECURE_ENV = String(process.env.COOKIE_SECURE || '').trim().toLowerCase()
+
+const ADMIN_USERNAME = String(process.env.ADMIN_USERNAME || process.env.INIT_ADMIN_USER || 'admin').trim() || 'admin'
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || process.env.INIT_ADMIN_PASS || '')
+const ADMIN_PASSWORD_SYNC = process.env.ADMIN_PASSWORD_SYNC === 'true' || process.env.ADMIN_PASSWORD_SYNC === '1'
+const AUTH_SECRET = String(process.env.AUTH_SECRET || '').trim()
+const ENCRYPTION_KEY = String(process.env.ENCRYPTION_KEY || '').trim()
+
+const ALLOWED_ORIGINS = new Set(
+  String(process.env.ALLOWED_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+)
+
+const LOGIN_MAX_ATTEMPTS = Math.max(1, Number(process.env.LOGIN_MAX_ATTEMPTS) || 5)
+const LOGIN_WINDOW_MINUTES = Math.max(1, Number(process.env.LOGIN_WINDOW_MINUTES) || 15)
+const AI_CHAT_RATE_LIMIT = Math.max(1, Number(process.env.AI_CHAT_RATE_LIMIT) || 20)
+const AI_ANALYZE_RATE_LIMIT = Math.max(1, Number(process.env.AI_ANALYZE_RATE_LIMIT) || 10)
+const MAIL_SYNC_RATE_LIMIT = Math.max(1, Number(process.env.MAIL_SYNC_RATE_LIMIT) || 5)
+
+// 当数据库 account 中未配置邮箱时，回退使用以下环境变量
+const MAIL_EMAIL = String(process.env.MAIL_EMAIL || '').trim()
+const MAIL_AUTH_CODE = String(process.env.MAIL_AUTH_CODE || '').trim()
+const MAIL_IMAP_HOST = String(process.env.MAIL_IMAP_HOST || '').trim()
+const MAIL_IMAP_PORT = Number(process.env.MAIL_IMAP_PORT) || 0
 
 // 当数据库 llm_config 中未配置 apiKey 时，回退使用以下环境变量
 const LLM_BASE_URL = String(process.env.LLM_BASE_URL || '').trim()
@@ -57,9 +87,19 @@ const MAX_UPLOAD = 12 * 1024 * 1024
 const TICK_INTERVAL_MS = 60_000
 const PRUNE_INTERVAL_MS = 30 * 60_000
 
+const SAFE_INLINE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+])
+
 const STATIC_ASSETS = new Map([
   ['/', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
   ['/index.html', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
+  ['/robots.txt', { file: 'robots.txt', mime: 'text/plain; charset=utf-8' }],
+  ['/boot.js', { file: 'boot.js', mime: 'text/javascript; charset=utf-8' }],
   ['/styles.css', { file: 'styles.css', mime: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', mime: 'text/javascript; charset=utf-8' }],
   ['/liquid-interactions.js', { file: 'liquid-interactions.js', mime: 'text/javascript; charset=utf-8' }],
@@ -78,12 +118,98 @@ const state = {
   run: null,
 }
 
-const loginLimiter = createRateLimiter({ maxAttempts: 5, windowMs: 5 * 60 * 1000 })
+const loginLimiter = createRateLimiter({
+  maxAttempts: LOGIN_MAX_ATTEMPTS,
+  windowMs: LOGIN_WINDOW_MINUTES * 60 * 1000,
+})
+const aiChatLimiter = createRateLimiter({
+  maxAttempts: AI_CHAT_RATE_LIMIT,
+  windowMs: 60 * 1000,
+})
+const aiAnalyzeLimiter = createRateLimiter({
+  maxAttempts: AI_ANALYZE_RATE_LIMIT,
+  windowMs: 60 * 1000,
+})
+const mailSyncLimiter = createRateLimiter({
+  maxAttempts: MAIL_SYNC_RATE_LIMIT,
+  windowMs: 5 * 60 * 1000,
+})
 
 // ---------- 通用工具 ----------
 
+function collectKnownSecrets () {
+  const list = [ADMIN_PASSWORD, AUTH_SECRET, ENCRYPTION_KEY, MAIL_AUTH_CODE, LLM_API_KEY]
+  if (state.store) {
+    try {
+      const acc = state.store.getAccount()
+      if (acc && acc.authCode) list.push(acc.authCode)
+    } catch {}
+    try {
+      const llm = state.store.getLlmConfig()
+      if (llm && llm.apiKey) list.push(llm.apiKey)
+    } catch {}
+  }
+  return list.map((s) => String(s || '')).filter((s) => s.length >= 4)
+}
+
+function redactText (input) {
+  let text = String(input ?? '')
+  if (!text) return ''
+  for (const secret of collectKnownSecrets()) {
+    if (text.includes(secret)) {
+      text = text.split(secret).join('[REDACTED]')
+    }
+  }
+  text = text.replace(/Bearer\s+[A-Za-z0-9._\-~+/=]{6,}/gi, 'Bearer [REDACTED]')
+  text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-[REDACTED]')
+  text = text.replace(/\b(authCode|apiKey|password)\s*[:=]\s*["']?[^\s,;}"']+/gi, '$1=[REDACTED]')
+  return text
+}
+
+function formatLogArg (arg) {
+  if (arg instanceof Error) {
+    return redactText(arg.message || arg.name || 'Error').slice(0, 400)
+  }
+  if (typeof arg === 'string') {
+    return redactText(arg).slice(0, 400)
+  }
+  if (arg === null || arg === undefined || typeof arg === 'number' || typeof arg === 'boolean') {
+    return String(arg)
+  }
+  try {
+    return redactText(JSON.stringify(arg)).slice(0, 400)
+  } catch {
+    return '[Object]'
+  }
+}
+
 function log (...args) {
-  console.log('[mail-cases-web]', ...args)
+  console.log('[mail-cases-web]', ...args.map(formatLogArg))
+}
+
+function publicErrorMessage (err, fallback = '服务器内部错误') {
+  if (IS_PROD) return fallback
+  const msg = err && err.message ? err.message : String(err || fallback)
+  return redactText(msg)
+}
+
+function enforceRateLimit (limiter, req, res, label) {
+  const result = limiter.consume(clientIp(req))
+  if (result && result.allowed === false) {
+    const retrySec = Math.max(1, Number(result.retryAfterSec) || 60)
+    sendJson(
+      res,
+      429,
+      {
+        ok: false,
+        error: `${label}过于频繁，请 ${retrySec} 秒后再试`,
+        retryAfterSec: retrySec,
+      },
+      { 'retry-after': String(retrySec) },
+    )
+    return false
+  }
+  return true
 }
 
 function nowIso () {
@@ -152,8 +278,97 @@ function sourceLabel (source) {
 }
 
 function clientIp (req) {
-  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
-  return fwd || (req.socket && req.socket.remoteAddress) || 'unknown'
+  let raw = ''
+  if (TRUST_PROXY) {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+    const realIp = String(req.headers['x-real-ip'] || '').trim()
+    raw = fwd || realIp
+  }
+  if (!raw) {
+    raw = (req.socket && req.socket.remoteAddress) || 'unknown'
+  }
+  return raw.replace(/^::ffff:/, '') || 'unknown'
+}
+
+function isSecureRequest (req) {
+  if (COOKIE_SECURE_ENV === 'true' || COOKIE_SECURE_ENV === '1') return true
+  if (COOKIE_SECURE_ENV === 'false' || COOKIE_SECURE_ENV === '0') return false
+  if (IS_PROD) return true
+  if (req && req.socket && req.socket.encrypted) return true
+  if (TRUST_PROXY && req) {
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+    if (proto === 'https') return true
+  }
+  return false
+}
+
+function buildCspHeader () {
+  const connectSources = ["'self'", ...ALLOWED_ORIGINS].join(' ')
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src ${connectSources}`,
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join('; ')
+}
+
+function applySecurityHeaders (req, res) {
+  res.setHeader('x-content-type-options', 'nosniff')
+  res.setHeader('x-frame-options', 'DENY')
+  res.setHeader('x-robots-tag', 'noindex, nofollow')
+  res.setHeader('referrer-policy', 'strict-origin-when-cross-origin')
+  res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()')
+  res.setHeader('x-xss-protection', '0')
+  res.setHeader('content-security-policy', buildCspHeader())
+  if (isSecureRequest(req)) {
+    res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains')
+  }
+}
+
+function evaluateCors (req) {
+  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '')
+  if (!origin) return { allowed: true, headers: {} }
+  const host = String(req.headers.host || '').trim()
+  const selfHttp = host ? `http://${host}` : ''
+  const selfHttps = host ? `https://${host}` : ''
+  const isSelf = (selfHttp && origin === selfHttp) || (selfHttps && origin === selfHttps)
+  const isExplicitlyAllowed = ALLOWED_ORIGINS.has(origin)
+
+  if (isExplicitlyAllowed || isSelf) {
+    return {
+      allowed: true,
+      headers: {
+        'access-control-allow-origin': origin,
+        'access-control-allow-credentials': 'true',
+        'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': 'Content-Type, Accept',
+        vary: 'Origin',
+      },
+    }
+  }
+  return {
+    allowed: false,
+    headers: { vary: 'Origin' },
+  }
+}
+
+function getAccountConfig (store) {
+  const saved = store && typeof store.getAccount === 'function' ? store.getAccount() : null
+  const dbAcc = saved && typeof saved === 'object' ? saved : {}
+  return {
+    ...dbAcc,
+    email: String(dbAcc.email || MAIL_EMAIL || '').trim(),
+    authCode: String(dbAcc.authCode || MAIL_AUTH_CODE || '').trim(),
+    imapHost: String(dbAcc.imapHost || MAIL_IMAP_HOST || 'imap.qiye.163.com').trim(),
+    imapPort: Number(dbAcc.imapPort || MAIL_IMAP_PORT || 993),
+  }
 }
 
 function sendJson (res, status, payload, extraHeaders = {}) {
@@ -180,11 +395,21 @@ async function readJson (req, maxBytes = 2 * 1024 * 1024) {
   let size = 0
   for await (const chunk of req) {
     size += chunk.length
-    if (size > maxBytes) throw new Error('请求体过大')
+    if (size > maxBytes) {
+      const err = new Error('请求体过大')
+      err.statusCode = 413
+      throw err
+    }
     chunks.push(chunk)
   }
   if (!chunks.length) return {}
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    const err = new Error('无效的 JSON 请求体')
+    err.statusCode = 400
+    throw err
+  }
 }
 
 function getLanUrls (port) {
@@ -279,7 +504,7 @@ async function runOnce (mode = 'manual', options = {}) {
   const store = state.store
   if (!store) return { ok: false, error: '数据库不可用：' + (state.openError ? state.openError.message : '未知原因') }
 
-  const account = store.getAccount()
+  const account = getAccountConfig(store)
   if (!account || !account.email) return { ok: false, error: '还没有配置邮箱账号' }
   if (!account.authCode) return { ok: false, error: '还没有填写客户端授权码' }
 
@@ -564,7 +789,7 @@ async function runOnce (mode = 'manual', options = {}) {
 function tick () {
   const store = state.store
   if (!store || state.running) return
-  const account = store.getAccount()
+  const account = getAccountConfig(store)
   if (!account || !account.email || !account.authCode) return
 
   const now = new Date()
@@ -601,7 +826,9 @@ function saveUpload (caseId, file) {
     String((file && file.name) || 'file')
       .replace(/[\\/:*?"<>|\r\n]/g, '_')
       .slice(-80) || 'file'
-  const stored = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + safeName
+  const rawExt = path.extname(safeName).toLowerCase()
+  const safeExt = /^\.[a-z0-9]{1,10}$/.test(rawExt) ? rawExt : ''
+  const stored = `${crypto.randomUUID()}${safeExt}`
   fs.writeFileSync(path.join(dir, stored), buffer)
   return {
     file: path.join(String(caseId), stored),
@@ -686,13 +913,13 @@ function storageInfo () {
   let ok = false
   let error = ''
   if (state.store) ok = true
-  else if (state.openError) error = state.openError.message
-  return { file: DB_FILE, ok, mode: 'sqlite-wal', error }
+  else if (state.openError) error = IS_PROD ? '数据库不可用' : redactText(state.openError.message)
+  return { file: path.basename(DB_FILE), ok, mode: 'sqlite-wal', error }
 }
 
 function summaryPayload () {
   const store = state.store
-  const account = store ? store.getAccount() : null
+  const account = store ? getAccountConfig(store) : null
   const llmCfg = getLlmConfig(store)
   return {
     ok: true,
@@ -787,28 +1014,52 @@ async function handleAuth (req, res, pathname, method) {
       return sendJson(res, 400, { ok: false, error: '请输入用户名和密码' })
     }
 
-    const rateKey = `${clientIp(req)}:${username.toLowerCase()}`
-    const limit = loginLimiter.check(rateKey)
+    const ip = clientIp(req)
+    const limit = loginLimiter.check(ip)
     if (limit && limit.allowed === false) {
-      return sendJson(res, 429, {
-        ok: false,
-        error: '登录尝试过于频繁，请稍后再试',
-      })
+      const waitMin = Math.max(1, Math.ceil((limit.retryAfterSec || 60) / 60))
+      return sendJson(
+        res,
+        429,
+        {
+          ok: false,
+          error: `登录失败次数过多，请 ${waitMin} 分钟后再试`,
+          retryAfterSec: limit.retryAfterSec,
+        },
+        { 'retry-after': String(limit.retryAfterSec || 60) },
+      )
     }
 
     const user = store.findUserByUsername(username)
     if (!user || !verifyPassword(password, user.passwordHash)) {
-      loginLimiter.fail(rateKey)
+      const failState = loginLimiter.fail(ip)
+      if (failState && failState.retryAfterSec > 0) {
+        const waitMin = Math.max(1, Math.ceil(failState.retryAfterSec / 60))
+        return sendJson(
+          res,
+          429,
+          {
+            ok: false,
+            error: `登录失败次数过多，请 ${waitMin} 分钟后再试`,
+            retryAfterSec: failState.retryAfterSec,
+          },
+          { 'retry-after': String(failState.retryAfterSec) },
+        )
+      }
       return sendJson(res, 401, { ok: false, error: '用户名或密码错误' })
     }
 
-    loginLimiter.reset(rateKey)
+    loginLimiter.reset(ip)
     const token = generateToken()
     const ttlSec = remember ? SESSION_TTL_REMEMBER_SEC : SESSION_TTL_NORMAL_SEC
     const expiresAt = new Date(Date.now() + ttlSec * 1000).toISOString()
     store.createSession({ token, userId: user.id, rememberMe: remember, expiresAt })
 
-    const cookie = buildSessionCookie(token, { remember, maxAgeDays: 30 })
+    const cookie = buildSessionCookie(token, {
+      remember,
+      maxAgeDays: 30,
+      secure: isSecureRequest(req),
+    })
     return sendJson(
       res,
       200,
@@ -827,7 +1078,12 @@ async function handleAuth (req, res, pathname, method) {
         // 忽略
       }
     }
-    return sendJson(res, 200, { ok: true }, { 'set-cookie': buildClearSessionCookie() })
+    return sendJson(
+      res,
+      200,
+      { ok: true },
+      { 'set-cookie': buildClearSessionCookie({ secure: isSecureRequest(req) }) },
+    )
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {
@@ -876,12 +1132,13 @@ async function handleMail (req, res, url, method) {
 
   if (route === '/settings' && method === 'GET') {
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
-    const account = store.getAccount()
+    const account = getAccountConfig(store)
     const llmCfg = getLlmConfig(store)
     return sendJson(res, 200, {
       ok: true,
       email: account.email || '',
       hasAuthCode: !!account.authCode,
+      authCodeMasked: maskSecret(account.authCode),
       imapHost: account.imapHost || 'imap.qiye.163.com',
       imapPort: account.imapPort || 993,
       syncDays: account.syncDays || 30,
@@ -890,6 +1147,7 @@ async function handleMail (req, res, url, method) {
       llm: {
         baseUrl: llmCfg.baseUrl || '',
         hasApiKey: !!llmCfg.apiKey,
+        apiKeyMasked: maskSecret(llmCfg.apiKey),
         model: llmCfg.model || '',
       },
     })
@@ -922,9 +1180,10 @@ async function handleMail (req, res, url, method) {
   }
 
   if (route === '/account/test' && method === 'POST') {
+    if (!enforceRateLimit(mailSyncLimiter, req, res, '邮箱同步/测试请求')) return
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
     const body = await readJson(req)
-    const account = store.getAccount()
+    const account = getAccountConfig(store)
     const email = String(body.email || account.email || '').trim()
     const authCode = String(body.authCode || account.authCode || '').trim()
     const host = String(body.imapHost || account.imapHost || 'imap.qiye.163.com').trim()
@@ -941,11 +1200,12 @@ async function handleMail (req, res, url, method) {
       return sendJson(res, 200, { ok: true, exists: box.exists, uidValidity: box.uidValidity })
     } catch (err) {
       conn.close()
-      return sendJson(res, 200, { ok: false, error: err && err.message ? err.message : String(err) })
+      return sendJson(res, 200, { ok: false, error: IS_PROD ? '邮箱连接测试失败，请检查地址与授权码' : redactText(err && err.message ? err.message : String(err)) })
     }
   }
 
   if (route === '/llm/test' && method === 'POST') {
+    if (!enforceRateLimit(aiAnalyzeLimiter, req, res, 'AI 摘要/分析请求')) return
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
     const body = await readJson(req).catch(() => ({}))
     const saved = getLlmConfig(store)
@@ -961,11 +1221,12 @@ async function handleMail (req, res, url, method) {
       const result = await testLlmConnection(cfg)
       return sendJson(res, 200, result && typeof result === 'object' ? { ok: true, ...result } : { ok: true })
     } catch (err) {
-      return sendJson(res, 200, { ok: false, error: err && err.message ? err.message : String(err) })
+      return sendJson(res, 200, { ok: false, error: IS_PROD ? 'AI 模型连接测试失败，请检查配置' : redactText(err && err.message ? err.message : String(err)) })
     }
   }
 
   if (route === '/run' && method === 'POST') {
+    if (!enforceRateLimit(mailSyncLimiter, req, res, '邮箱同步请求')) return
     if (state.running) return sendJson(res, 409, { ok: false, error: '正在整理中' })
     const body = await readJson(req).catch(() => ({}))
     const days = Math.max(0, Math.min(365, Number(body && body.days) || 0))
@@ -974,6 +1235,7 @@ async function handleMail (req, res, url, method) {
   }
 
   if (route === '/analyze' && method === 'POST') {
+    if (!enforceRateLimit(aiAnalyzeLimiter, req, res, 'AI 摘要/分析请求')) return
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
     const body = await readJson(req)
     const caseId = Number(body.caseId)
@@ -1045,8 +1307,16 @@ async function handleMail (req, res, url, method) {
     if (!full.startsWith(root + path.sep)) return sendJson(res, 400, { ok: false, error: '非法路径' })
     if (!fs.existsSync(full)) return sendJson(res, 404, { ok: false, error: '文件已丢失' })
     const data = fs.readFileSync(full)
+    const rawMime = String(row.mime || '').toLowerCase().split(';')[0].trim()
+    const forceDownload = url.searchParams.get('download') === '1'
+    const isSafeInlineImage = !forceDownload && SAFE_INLINE_IMAGE_MIMES.has(rawMime)
+    const safeName = String(row.name || (isSafeInlineImage ? 'image' : 'attachment')).replace(/[\r\n"]/g, '_')
     res.writeHead(200, {
-      'content-type': row.mime || 'application/octet-stream',
+      'content-type': isSafeInlineImage ? rawMime : 'application/octet-stream',
+      'content-disposition': isSafeInlineImage
+        ? `inline; filename*=UTF-8''${encodeURIComponent(safeName)}`
+        : `attachment; filename="attachment"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+      'content-security-policy': "default-src 'none'; sandbox",
       'content-length': data.length,
       'cache-control': 'private, max-age=86400',
     })
@@ -1364,6 +1634,7 @@ async function handleMail (req, res, url, method) {
   }
 
   if (route === '/chat' && method === 'POST') {
+    if (!enforceRateLimit(aiChatLimiter, req, res, 'AI 对话请求')) return
     if (!store) return sendJson(res, 500, { ok: false, error: storageInfo().error })
     const body = await readJson(req)
     const caseId = Number(body.caseId)
@@ -1388,7 +1659,8 @@ async function handleMail (req, res, url, method) {
       )
       return sendJson(res, 200, { ok: true, reply })
     } catch (err) {
-      return sendJson(res, 500, { ok: false, error: (err && err.message) || 'AI 对话失败' })
+      log('AI 对话失败：', err)
+      return sendJson(res, 500, { ok: false, error: publicErrorMessage(err, 'AI 对话服务暂时不可用，请稍后再试') })
     }
   }
 
@@ -1432,32 +1704,60 @@ async function handleRequest (req, res) {
   const method = (req.method || 'GET').toUpperCase()
 
   try {
+    // 0. 全局基础安全响应头与严格 CORS 校验
+    applySecurityHeaders(req, res)
+    const cors = evaluateCors(req)
+    for (const [k, v] of Object.entries(cors.headers)) {
+      res.setHeader(k, v)
+    }
+    const isApiRoute = pathname.startsWith('/api/') || pathname === '/mail' || pathname.startsWith('/mail/')
+    if (!cors.allowed) {
+      if (method === 'OPTIONS' || isApiRoute) {
+        return sendJson(res, 403, { ok: false, error: '不允许的跨域请求来源' })
+      }
+    }
+    if (method === 'OPTIONS') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+
     // 1. 静态资源（公开）
     if (method === 'GET' || method === 'HEAD') {
       if (serveStatic(res, pathname)) return
     }
 
-    // 2. 认证接口
-    if (pathname.startsWith('/api/auth/')) {
+    // 2. 公开认证路由（仅登录与登出）
+    if ((pathname === '/api/auth/login' || pathname === '/api/auth/logout') && method === 'POST') {
       await handleAuth(req, res, pathname, method)
       return
     }
 
-    // 3. 受保护的业务路由（/mail/*）
-    if (pathname === '/mail' || pathname.startsWith('/mail/')) {
+    // 3. 全局鉴权守卫：所有其余 /api/* 与 /mail/* 业务接口均需登录
+    if (isApiRoute) {
       const auth = getSessionFromReq(req)
       if (!auth) {
         return sendJson(res, 401, { ok: false, error: '未登录，请先登录' })
       }
-      await handleMail(req, res, url, method)
-      return
+      if (pathname.startsWith('/api/auth/')) {
+        await handleAuth(req, res, pathname, method)
+        return
+      }
+      if (pathname === '/mail' || pathname.startsWith('/mail/')) {
+        await handleMail(req, res, url, method)
+        return
+      }
+      return sendJson(res, 404, { ok: false, error: 'Not Found: ' + pathname })
     }
 
     // 4. 其它未知路径
-    sendJson(res, 404, { ok: false, error: 'Not Found: ' + pathname })
+    sendJson(res, 404, { ok: false, error: 'Not Found' })
   } catch (err) {
+    if (err && (err.statusCode === 400 || err.statusCode === 413)) {
+      return sendJson(res, err.statusCode, { ok: false, error: err.message || '请求无效' })
+    }
     log('路由异常：', err)
-    sendJson(res, 500, { ok: false, error: err && err.message ? err.message : String(err) })
+    sendJson(res, 500, { ok: false, error: publicErrorMessage(err, '服务器内部错误') })
   }
 }
 
@@ -1467,11 +1767,44 @@ function main () {
   fs.mkdirSync(DATA_DIR, { recursive: true })
   fs.mkdirSync(FILES_DIR, { recursive: true })
 
+  if (IS_PROD && AUTH_SECRET.length < 32) {
+    log('安全检查失败：NODE_ENV=production 时必须在 .env 中配置至少 32 位的 AUTH_SECRET')
+    process.exit(1)
+  }
+
+  let effectiveAuthSecret = AUTH_SECRET
+  if (!effectiveAuthSecret) {
+    effectiveAuthSecret = loadOrCreateSecretKey(DATA_DIR).toString('hex')
+    log('[警告] 未配置 AUTH_SECRET，当前仅在开发模式下使用本机密钥文件；上线前请务必在 .env 中设置 AUTH_SECRET')
+  }
+
   let adminCreated = false
+  let adminSynced = false
+  let generatedDevPassword = ''
   try {
-    state.store = new WebStore(DB_FILE, DATA_DIR)
-    const adminResult = state.store.ensureDefaultAdmin(INIT_ADMIN_USER, INIT_ADMIN_PASS)
-    adminCreated = !!(adminResult && (adminResult === true || adminResult.created))
+    state.store = new WebStore(DB_FILE, DATA_DIR, {
+      authSecret: effectiveAuthSecret,
+      encryptionKey: ENCRYPTION_KEY || effectiveAuthSecret,
+    })
+
+    if (state.store.userCount() === 0) {
+      let initPass = ADMIN_PASSWORD
+      if (!initPass) {
+        if (IS_PROD) {
+          log('安全检查失败：生产环境首次启动必须在 .env 中配置 ADMIN_PASSWORD')
+          state.store.close()
+          process.exit(1)
+        }
+        initPass = crypto.randomBytes(12).toString('base64url')
+        generatedDevPassword = initPass
+      }
+      const adminResult = state.store.ensureDefaultAdmin(ADMIN_USERNAME, initPass)
+      adminCreated = !!(adminResult && adminResult.created)
+    } else if (ADMIN_PASSWORD_SYNC && ADMIN_PASSWORD) {
+      const syncResult = state.store.ensureDefaultAdmin(ADMIN_USERNAME, ADMIN_PASSWORD, { syncExisting: true })
+      adminSynced = !!(syncResult && syncResult.synced)
+    }
+
     state.store.seedDemoIfEmpty()
     pruneExpiredSessions()
   } catch (err) {
@@ -1483,7 +1816,7 @@ function main () {
   const server = http.createServer((req, res) => {
     handleRequest(req, res).catch((err) => {
       log('未捕获异常：', err)
-      sendJson(res, 500, { ok: false, error: String(err && err.message ? err.message : err) })
+      sendJson(res, 500, { ok: false, error: publicErrorMessage(err, '服务器内部错误') })
     })
   })
 
@@ -1496,18 +1829,27 @@ function main () {
     console.log('╔══════════════════════════════════════════════════════╗')
     console.log('║       dsh-mail-cases 独立 Web 服务已启动             ║')
     console.log('╠══════════════════════════════════════════════════════╣')
-    console.log(`║ 本机访问 : http://localhost:${PORT}`)
-    for (const u of lanUrls) {
-      console.log(`║ 局域网   : ${u}`)
+    console.log(`║ 监听地址 : http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'})`)
+    if (!IS_PROD) {
+      for (const u of lanUrls) {
+        console.log(`║ 局域网   : ${u}`)
+      }
     }
-    console.log(`║ 数据库   : ${DB_FILE}`)
-    console.log(`║ 附件目录 : ${FILES_DIR}`)
+    console.log(`║ CORS 白名单: ${ALLOWED_ORIGINS.size ? Array.from(ALLOWED_ORIGINS).join(', ') : '仅同源'}`)
+    console.log(`║ 登录限流 : ${LOGIN_MAX_ATTEMPTS} 次 / ${LOGIN_WINDOW_MINUTES} 分钟（按 IP）`)
     console.log(`║ 版本号   : ${VERSION}`)
     if (adminCreated) {
       console.log('╠══════════════════════════════════════════════════════╣')
-      console.log(`║ [首次启动] 已创建默认管理员账号：                    ║`)
-      console.log(`║ 用户名   : ${INIT_ADMIN_USER}`)
-      console.log(`║ 密码     : ${INIT_ADMIN_PASS}`)
+      console.log(`║ [首次启动] 已创建管理员账号：${ADMIN_USERNAME}`)
+      if (generatedDevPassword) {
+        console.log(`║ [开发模式] 未设置 ADMIN_PASSWORD，已生成一次性密码：`)
+        console.log(`║ 密码     : ${generatedDevPassword}`)
+      } else {
+        console.log(`║ 密码     : （来自环境变量 ADMIN_PASSWORD，已隐藏）`)
+      }
+    } else if (adminSynced) {
+      console.log('╠══════════════════════════════════════════════════════╣')
+      console.log(`║ [已同步] 管理员账号密码已从 .env 更新：${ADMIN_USERNAME}`)
     }
     console.log('╚══════════════════════════════════════════════════════╝')
     console.log('')

@@ -2,7 +2,15 @@
 
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { decryptSecret, encryptSecret, hashPassword, loadOrCreateSecretKey } from './auth.js'
+import {
+  decryptSecretWithFallback,
+  deriveEncryptionKey,
+  encryptSecret,
+  hashPassword,
+  hashSessionToken,
+  loadOrCreateSecretKey,
+  readExistingSecretKey,
+} from './auth.js'
 
 const SCHEMA = `
 create table if not exists account (
@@ -167,10 +175,26 @@ function nowIso () {
 }
 
 export class WebStore {
-  constructor (file, dataDir) {
+  constructor (file, dataDir, options = {}) {
     this.file = file
     this.dataDir = dataDir || path.dirname(file)
-    this.secretKey = loadOrCreateSecretKey(this.dataDir)
+
+    const envEncKey = options && options.encryptionKey
+    const envAuthSecret = options && options.authSecret
+    if (envEncKey) {
+      this.secretKey = Buffer.isBuffer(envEncKey) && envEncKey.length === 32
+        ? envEncKey
+        : deriveEncryptionKey(envEncKey)
+    } else if (envAuthSecret) {
+      this.secretKey = deriveEncryptionKey(envAuthSecret)
+    } else {
+      this.secretKey = loadOrCreateSecretKey(this.dataDir)
+    }
+
+    const diskKey = readExistingSecretKey(this.dataDir)
+    this.legacySecretKey = diskKey && !diskKey.equals(this.secretKey) ? diskKey : null
+    this.sessionSecret = String(envAuthSecret || '') || this.secretKey.toString('hex')
+
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA busy_timeout = 4000')
@@ -186,6 +210,29 @@ export class WebStore {
     if (!accountRow) this.db.prepare('insert into account (id) values (1)').run()
     const llmRow = this.db.prepare('select id from llm_config where id = 1').get()
     if (!llmRow) this.db.prepare('insert into llm_config (id, updatedAt) values (1, ?)').run(nowIso())
+
+    this.migrateSecretsToEncrypted()
+  }
+
+  migrateSecretsToEncrypted () {
+    const accountRow = this.db.prepare('select authCode from account where id = 1').get()
+    if (accountRow && accountRow.authCode) {
+      const res = decryptSecretWithFallback(accountRow.authCode, this.secretKey, this.legacySecretKey)
+      if (res.plain && res.needsReencrypt) {
+        this.db.prepare('update account set authCode = ? where id = 1').run(encryptSecret(res.plain, this.secretKey))
+      }
+    }
+    const llmRow = this.db.prepare('select apiKey from llm_config where id = 1').get()
+    if (llmRow && llmRow.apiKey) {
+      const res = decryptSecretWithFallback(llmRow.apiKey, this.secretKey, this.legacySecretKey)
+      if (res.plain && res.needsReencrypt) {
+        this.db.prepare('update llm_config set apiKey = ?, updatedAt = ? where id = 1').run(encryptSecret(res.plain, this.secretKey), nowIso())
+      }
+    }
+  }
+
+  hashToken (rawToken) {
+    return hashSessionToken(rawToken, this.sessionSecret)
   }
 
   close () {
@@ -203,7 +250,7 @@ export class WebStore {
     if (!row) return null
     return {
       ...row,
-      authCode: decryptSecret(row.authCode || '', this.secretKey),
+      authCode: decryptSecretWithFallback(row.authCode || '', this.secretKey, this.legacySecretKey).plain,
     }
   }
 
@@ -865,11 +912,14 @@ export class WebStore {
       .run(String(passwordHash), nowIso(), Number(userId))
   }
 
-  ensureDefaultAdmin (username, password) {
-    if (this.userCount() > 0) {
-      return { created: false, username: '' }
-    }
+  ensureDefaultAdmin (username, password, { syncExisting = false } = {}) {
     const cleanName = String(username || 'admin').trim() || 'admin'
+    if (this.userCount() > 0) {
+      if (syncExisting && password) {
+        return this.syncAdminCredentials(cleanName, password)
+      }
+      return { created: false, synced: false, username: '' }
+    }
     const passwordHash = hashPassword(password)
     this.createUser({
       username: cleanName,
@@ -877,18 +927,32 @@ export class WebStore {
       displayName: '管理员',
       role: 'admin',
     })
-    return { created: true, username: cleanName }
+    return { created: true, synced: false, username: cleanName }
+  }
+
+  syncAdminCredentials (username, password) {
+    const cleanName = String(username || 'admin').trim() || 'admin'
+    const admin = this.db.prepare("select * from users where role = 'admin' order by id asc limit 1").get()
+    if (!admin) return { created: false, synced: false, username: '' }
+    const passwordHash = hashPassword(password)
+    this.db
+      .prepare('update users set username = ?, passwordHash = ?, updatedAt = ? where id = ?')
+      .run(cleanName, passwordHash, nowIso(), admin.id)
+    this.deleteUserSessions(admin.id)
+    return { created: false, synced: true, username: cleanName }
   }
 
   createSession ({ token, userId, rememberMe = false, expiresAt }) {
     const at = nowIso()
+    const tokenHash = this.hashToken(token)
     this.db
       .prepare('insert into sessions (token, userId, rememberMe, expiresAt, createdAt) values (?,?,?,?,?)')
-      .run(String(token), Number(userId), rememberMe ? 1 : 0, String(expiresAt), at)
+      .run(tokenHash, Number(userId), rememberMe ? 1 : 0, String(expiresAt), at)
   }
 
   getSession (token) {
     if (!token) return null
+    const tokenHash = this.hashToken(token)
     const row = this.db
       .prepare(
         `select s.token, s.userId, s.rememberMe, s.expiresAt, s.createdAt,
@@ -897,10 +961,10 @@ export class WebStore {
          join users u on u.id = s.userId
          where s.token = ?`,
       )
-      .get(String(token))
+      .get(tokenHash)
     if (!row) return null
     if (new Date(row.expiresAt).getTime() <= Date.now()) {
-      this.deleteSession(row.token)
+      this.db.prepare('delete from sessions where token = ?').run(row.token)
       return null
     }
     return {
@@ -920,7 +984,8 @@ export class WebStore {
 
   deleteSession (token) {
     if (!token) return
-    this.db.prepare('delete from sessions where token = ?').run(String(token))
+    const tokenHash = this.hashToken(token)
+    this.db.prepare('delete from sessions where token = ?').run(tokenHash)
   }
 
   deleteUserSessions (userId) {
@@ -928,7 +993,8 @@ export class WebStore {
   }
 
   deleteOtherSessions (userId, keepToken) {
-    this.db.prepare('delete from sessions where userId = ? and token <> ?').run(Number(userId), String(keepToken || ''))
+    const keepHash = keepToken ? this.hashToken(keepToken) : ''
+    this.db.prepare('delete from sessions where userId = ? and token <> ?').run(Number(userId), keepHash)
   }
 
   pruneExpiredSessions () {
@@ -951,7 +1017,7 @@ export class WebStore {
     return {
       id: row.id,
       baseUrl: row.baseUrl || 'https://api.deepseek.com/v1',
-      apiKey: decryptSecret(row.apiKey || '', this.secretKey),
+      apiKey: decryptSecretWithFallback(row.apiKey || '', this.secretKey, this.legacySecretKey).plain,
       model: row.model || 'deepseek-chat',
       updatedAt: row.updatedAt || '',
     }
