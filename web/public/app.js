@@ -63,7 +63,9 @@
     aiHistoryByCase: new Map(),
     aiSending: false,
     llmModel: '',
+    llmReasoningEffort: '',
     llmModels: [],
+    llmModelCaps: new Map(),
     llmHasApiKey: false,
     segControls: {},
     statusSplitCtrl: null,
@@ -504,8 +506,14 @@
       hidePopoverSmooth(moreMenu);
       return true;
     }
+    const aiEffortMenu = $('ai-effort-menu');
+    if (aiEffortMenu && !aiEffortMenu.classList.contains('hidden') && !aiEffortMenu.classList.contains('is-closing')) {
+      closeAiEffortMenu();
+      return true;
+    }
     const aiModelMenu = $('ai-model-menu');
     if (aiModelMenu && !aiModelMenu.classList.contains('hidden') && !aiModelMenu.classList.contains('is-closing')) {
+      closeAiEffortMenu();
       hidePopoverSmooth(aiModelMenu);
       return true;
     }
@@ -573,6 +581,8 @@
   }
 
   function closeAiPanel () {
+    closeAiEffortMenu();
+    hidePopoverSmooth($('ai-model-menu'));
     const panel = $('ai-assistant-panel');
     if (!panel || !panel.classList.contains('open')) return;
     if (window.LiquidUI && typeof window.LiquidUI.closeGooeySurface === 'function') {
@@ -627,6 +637,7 @@
     try {
       const payload = { caseId, messages: history };
       if (state.llmModel) payload.model = state.llmModel;
+      payload.reasoningEffort = modelSupportsReasoning(state.llmModel) ? normalizeEffort(state.llmReasoningEffort) : '';
       const { ok, data } = await api('/mail/chat', {
         method: 'POST',
         body: payload,
@@ -854,6 +865,9 @@
     state.summary = summary;
     if (summary.accountEmail || summary.email) {
       state.accountEmail = summary.accountEmail || summary.email || '';
+    }
+    if (typeof summary.llmReasoningEffort === 'string') {
+      state.llmReasoningEffort = normalizeEffort(summary.llmReasoningEffort);
     }
     if (typeof summary.llmModel === 'string' && summary.llmModel) {
       state.llmModel = summary.llmModel;
@@ -1416,11 +1430,178 @@
     } catch {}
   }
 
+  const EFFORT_LABELS = {
+    '': '默认',
+    low: '低',
+    medium: '中',
+    high: '高',
+  };
+  const EFFORT_OPTIONS = [
+    { value: '', label: '默认', desc: '使用模型默认强度' },
+    { value: 'low', label: '低', desc: '快速响应 · 轻量推理' },
+    { value: 'medium', label: '中', desc: '速度与深度均衡' },
+    { value: 'high', label: '高', desc: '深度思考 · 复杂分析' },
+  ];
+  const REASONING_MODEL_PATTERNS = [
+    /\bo[134](?:-|$)/i,
+    /\bgpt-5/i,
+    /\bdeepseek-(?:r1|reasoner|v4|pro)/i,
+    /deepseek.*(?:r1|reasoner|pro|think)/i,
+    /\bgemini-(?:2\.5|3)/i,
+    /thinking/i,
+    /\bclaude-(?:3[.-]7|4|sonnet-4|opus-4)/i,
+    /\bqwq\b/i,
+    /\bqwen3/i,
+    /\bgrok-3-mini/i,
+  ];
+  let aiEffortTargetModel = '';
+  let aiEffortCloseTimer = 0;
+
+  function normalizeEffort (value) {
+    const v = String(value ?? '').trim().toLowerCase();
+    return (v === 'low' || v === 'medium' || v === 'high') ? v : '';
+  }
+
+  function modelSupportsReasoning (modelName) {
+    const id = String(modelName || '').trim();
+    if (!id) return false;
+    if (state.llmModelCaps && state.llmModelCaps.has(id)) {
+      return !!state.llmModelCaps.get(id);
+    }
+    return REASONING_MODEL_PATTERNS.some((re) => re.test(id));
+  }
+
+  function isAiMenuVisible (el) {
+    return !!(el && !el.classList.contains('hidden') && !el.classList.contains('is-closing'));
+  }
+
+  function closeAiEffortMenu () {
+    const sub = $('ai-effort-menu');
+    aiEffortTargetModel = '';
+    const menuEl = $('ai-model-menu');
+    if (menuEl) {
+      menuEl.querySelectorAll('.dropdown-item.is-sub-active').forEach((item) => item.classList.remove('is-sub-active'));
+    }
+    if (!sub || sub.classList.contains('hidden')) return;
+    if (aiEffortCloseTimer) {
+      clearTimeout(aiEffortCloseTimer);
+      aiEffortCloseTimer = 0;
+    }
+    if (document.documentElement.getAttribute('data-lite') === 'true') {
+      sub.classList.remove('is-closing');
+      sub.classList.add('hidden');
+      return;
+    }
+    if (sub.classList.contains('is-closing')) return;
+    sub.classList.add('is-closing');
+    aiEffortCloseTimer = window.setTimeout(() => {
+      aiEffortCloseTimer = 0;
+      sub.classList.remove('is-closing');
+      sub.classList.add('hidden');
+    }, 155);
+  }
+
+  function openAiEffortMenu (modelName, anchorItem) {
+    const menuEl = $('ai-model-menu');
+    const sub = $('ai-effort-menu');
+    const wrap = menuEl ? menuEl.closest('.ai-model-dd-wrap') : null;
+    if (!menuEl || !sub || !wrap || !anchorItem) return;
+
+    if (aiEffortCloseTimer) {
+      clearTimeout(aiEffortCloseTimer);
+      aiEffortCloseTimer = 0;
+    }
+
+    aiEffortTargetModel = modelName;
+    const isCurrentModel = modelName === state.llmModel;
+    const activeEffort = isCurrentModel ? normalizeEffort(state.llmReasoningEffort) : '';
+
+    menuEl.querySelectorAll('.dropdown-item.is-sub-active').forEach((item) => item.classList.remove('is-sub-active'));
+    anchorItem.classList.add('is-sub-active');
+
+    Array.from(sub.children).forEach((child) => {
+      if (child.classList.contains('dd-glide-pill')) return;
+      child.remove();
+    });
+    const optsHtml = EFFORT_OPTIONS.map((opt) => {
+      const selected = opt.value === activeEffort && isCurrentModel;
+      return (
+        '<button type="button" class="dropdown-item ai-effort-option' + (selected ? ' is-selected' : '') + '" data-ai-effort="' + escapeHtml(opt.value) + '">' +
+        '<span class="ai-effort-text">' +
+        '<span class="ai-effort-label">' + escapeHtml(opt.label) + '</span>' +
+        '<span class="ai-effort-desc">' + escapeHtml(opt.desc) + '</span>' +
+        '</span>' +
+        (selected ? '<span class="model-check">✓</span>' : '') +
+        '</button>'
+      );
+    }).join('');
+    sub.insertAdjacentHTML(
+      'beforeend',
+      '<div class="ai-effort-head">思考强度</div>' + optsHtml
+    );
+
+    if (window.LiquidUI && typeof window.LiquidUI.attachMenuHoverGlide === 'function') {
+      window.LiquidUI.attachMenuHoverGlide(sub, '.dropdown-item');
+    }
+
+    // Measure & position (prefer right, auto-flip left if viewport space is insufficient)
+    sub.classList.remove('is-closing', 'hidden');
+    sub.style.visibility = 'hidden';
+    sub.style.left = '0px';
+    sub.style.top = '0px';
+
+    const menuRect = menuEl.getBoundingClientRect();
+    const itemRect = anchorItem.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    const subRect = sub.getBoundingClientRect();
+    const subW = Math.max(162, subRect.width || 162);
+    const subH = Math.max(120, subRect.height || 180);
+    const gap = 8;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+
+    const hostPanel = $('ai-assistant-panel') || $('center-pane');
+    const hostRect = hostPanel ? hostPanel.getBoundingClientRect() : null;
+    const boundLeft = Math.max(12, hostRect ? hostRect.left + 10 : 12);
+    const boundRight = Math.min(vw - 12, hostRect ? hostRect.right - 10 : vw - 12);
+    const boundTop = Math.max(12, hostRect ? hostRect.top + 10 : 12);
+    const boundBottom = Math.min(vh - 12, hostRect ? hostRect.bottom - 10 : vh - 12);
+
+    const spaceRight = boundRight - menuRect.right;
+    const spaceLeft = menuRect.left - boundLeft;
+    const side = (spaceRight >= subW + gap || (spaceRight >= spaceLeft && spaceLeft < subW + gap)) ? 'right' : 'left';
+    const rawLeft = side === 'right'
+      ? (menuRect.right - wrapRect.left + gap)
+      : (menuRect.left - wrapRect.left - subW - gap);
+    const minLeft = boundLeft - wrapRect.left;
+    const maxLeft = Math.max(minLeft, boundRight - subW - wrapRect.left);
+    const clampedLeft = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+    const clampedTopViewport = Math.max(boundTop, Math.min(boundBottom - subH, itemRect.top));
+    const topPos = clampedTopViewport - wrapRect.top;
+
+    sub.setAttribute('data-side', side);
+    sub.style.left = Math.round(clampedLeft) + 'px';
+    sub.style.top = Math.round(topPos) + 'px';
+    sub.style.visibility = '';
+  }
+
   function renderLlmModelUI () {
     const current = state.llmModel || ($('set-llm-model') ? $('set-llm-model').value.trim() : '');
+    const effort = normalizeEffort(state.llmReasoningEffort);
+    const currentSupports = modelSupportsReasoning(current);
     const labelEl = $('ai-model-label');
     if (labelEl) {
       labelEl.textContent = current || '选择模型';
+    }
+    const badgeEl = $('ai-effort-badge');
+    if (badgeEl) {
+      if (current && currentSupports && effort) {
+        badgeEl.textContent = EFFORT_LABELS[effort] || '';
+        badgeEl.classList.remove('hidden');
+      } else {
+        badgeEl.textContent = '';
+        badgeEl.classList.add('hidden');
+      }
     }
     const chipsEl = $('llm-model-chips');
     if (chipsEl) {
@@ -1437,12 +1618,32 @@
     }
     const menuEl = $('ai-model-menu');
     if (menuEl) {
-      const items = state.llmModels.map((m) =>
-        '<button type="button" class="dropdown-item' + (m === current ? ' is-selected' : '') + '" data-ai-select-model="' + escapeHtml(m) + '">' +
-        '<span>' + escapeHtml(m) + '</span>' +
-        (m === current ? '<span class="model-check">✓</span>' : '') +
-        '</button>'
-      ).join('');
+      const items = state.llmModels.map((m) => {
+        const isCurrent = m === current;
+        const hasReasoning = modelSupportsReasoning(m);
+        const isSubActive = aiEffortTargetModel === m && isAiMenuVisible($('ai-effort-menu'));
+        const rightParts = [];
+        if (isCurrent && hasReasoning && effort) {
+          rightParts.push('<span class="model-effort-pill">' + escapeHtml(EFFORT_LABELS[effort]) + '</span>');
+        }
+        if (isCurrent) {
+          rightParts.push('<span class="model-check">✓</span>');
+        }
+        if (hasReasoning) {
+          rightParts.push('<span class="model-sub-arrow" aria-hidden="true">›</span>');
+        }
+        return (
+          '<button type="button" class="dropdown-item' +
+          (isCurrent ? ' is-selected' : '') +
+          (isSubActive ? ' is-sub-active' : '') +
+          '" data-ai-select-model="' + escapeHtml(m) + '"' +
+          (hasReasoning ? ' data-has-reasoning="1" aria-haspopup="menu"' : '') +
+          '>' +
+          '<span class="model-item-name">' + escapeHtml(m) + '</span>' +
+          '<span class="model-item-right">' + rightParts.join('') + '</span>' +
+          '</button>'
+        );
+      }).join('');
       const emptyHint = !state.llmModels.length
         ? '<div class="dropdown-item" style="pointer-events:none;opacity:0.65;">暂未获取到模型列表</div>'
         : '';
@@ -1488,6 +1689,11 @@
       const { ok, data } = await api('/mail/llm/models', { method: 'POST', body });
       if (ok && data && data.ok && Array.isArray(data.models) && data.models.length) {
         state.llmModels = data.models;
+        if (Array.isArray(data.modelMeta)) {
+          data.modelMeta.forEach((meta) => {
+            if (meta && meta.id) state.llmModelCaps.set(meta.id, !!meta.supportsReasoning);
+          });
+        }
         const modelInput = $('set-llm-model');
         if (modelInput && !modelInput.value.trim()) {
           modelInput.value = data.models[0];
@@ -1517,19 +1723,24 @@
     }
   }
 
-  async function selectAiModel (modelName) {
+  async function selectAiModel (modelName, reasoningEffort) {
     const next = String(modelName || '').trim();
     if (!next) return;
+    const effort = modelSupportsReasoning(next) ? normalizeEffort(reasoningEffort) : '';
     state.llmModel = next;
+    state.llmReasoningEffort = effort;
     if ($('set-llm-model')) $('set-llm-model').value = next;
     renderLlmModelUI();
     try {
       const { ok, data } = await api('/mail/settings', {
         method: 'POST',
-        body: { llm: { model: next } },
+        body: { llm: { model: next, reasoningEffort: effort } },
       });
       if (ok && data && data.ok !== false) {
-        toast('已切换模型：' + next, 'ok');
+        const suffix = modelSupportsReasoning(next)
+          ? ('（思考强度：' + (EFFORT_LABELS[effort] || '默认') + '）')
+          : '';
+        toast('已切换模型：' + next + suffix, 'ok');
       } else {
         toast((data && data.error) || '保存模型切换失败', 'error');
       }
@@ -1549,6 +1760,9 @@
       : 'sk-…';
     $('set-llm-model').value = llm.model || '';
     if (llm.model) state.llmModel = llm.model;
+    if (typeof llm.reasoningEffort === 'string') {
+      state.llmReasoningEffort = normalizeEffort(llm.reasoningEffort);
+    }
     renderLlmModelUI();
   }
 
@@ -1723,6 +1937,8 @@
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => {
         if (e.target === bd) {
+          // 豁免核心编辑弹窗：点击外部不关闭，避免误触丢失输入
+          if (bd.id === 'modal-settings' || bd.id === 'modal-composer') return;
           if (bd.id === 'modal-confirm') closeConfirm(false);
           else closeModal(bd.id);
         }
@@ -1776,6 +1992,9 @@
         hidePopoverSmooth(pop);
       }
     });
+    if ($('filter-popover')) {
+      $('filter-popover').addEventListener('click', (e) => e.stopPropagation());
+    }
     document.addEventListener('click', (e) => {
       const pop = $('filter-popover');
       if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && e.target !== $('btn-filter-toggle') && !$('btn-filter-toggle').contains(e.target)) {
@@ -1875,16 +2094,20 @@
         e.stopPropagation();
         const menu = $('ai-model-menu');
         if (!menu) return;
+        // 再次点击触发按钮时，无论打开了一层还是两层，直接全部收回
+        if (isAiMenuVisible(menu)) {
+          closeAiEffortMenu();
+          hidePopoverSmooth(menu);
+          return;
+        }
         renderLlmModelUI();
         if (window.LiquidUI && typeof window.LiquidUI.attachMenuHoverGlide === 'function') {
           window.LiquidUI.attachMenuHoverGlide(menu, '.dropdown-item');
         }
         if (window.LiquidUI && typeof window.LiquidUI.toggleGooeyPopover === 'function') {
           window.LiquidUI.toggleGooeyPopover(menu, $('btn-ai-model'), { from: 'bottom' });
-        } else if (menu.classList.contains('hidden')) {
-          menu.classList.remove('is-closing', 'hidden');
         } else {
-          hidePopoverSmooth(menu);
+          menu.classList.remove('is-closing', 'hidden');
         }
         if (!state.llmModels.length && state.summary && state.summary.llmConfigured) {
           await fetchLlmModels({ silent: true });
@@ -1896,21 +2119,46 @@
         e.stopPropagation();
         const pickBtn = e.target.closest('[data-ai-select-model]');
         if (pickBtn) {
-          hidePopoverSmooth($('ai-model-menu'));
-          await selectAiModel(pickBtn.getAttribute('data-ai-select-model'));
+          const modelName = pickBtn.getAttribute('data-ai-select-model');
+          if (pickBtn.getAttribute('data-has-reasoning') === '1') {
+            openAiEffortMenu(modelName, pickBtn);
+          } else {
+            closeAiEffortMenu();
+            hidePopoverSmooth($('ai-model-menu'));
+            await selectAiModel(modelName, '');
+          }
           return;
         }
         if (e.target.closest('[data-ai-refresh-models]')) {
+          closeAiEffortMenu();
           await fetchLlmModels({ silent: false });
         }
       });
-      document.addEventListener('click', () => {
-        const menu = $('ai-model-menu');
-        if (menu && !menu.classList.contains('hidden') && !menu.classList.contains('is-closing')) {
-          hidePopoverSmooth(menu);
+    }
+    if ($('ai-effort-menu')) {
+      $('ai-effort-menu').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const effortBtn = e.target.closest('[data-ai-effort]');
+        if (!effortBtn) return;
+        const effort = effortBtn.getAttribute('data-ai-effort') || '';
+        const targetModel = aiEffortTargetModel || state.llmModel;
+        closeAiEffortMenu();
+        hidePopoverSmooth($('ai-model-menu'));
+        if (targetModel) {
+          await selectAiModel(targetModel, effort);
         }
       });
     }
+    // 逐层收回：第一次点击空白处只关思考强度子弹窗；第二次再关模型主弹窗
+    document.addEventListener('click', () => {
+      if (isAiMenuVisible($('ai-effort-menu'))) {
+        closeAiEffortMenu();
+        return;
+      }
+      if (isAiMenuVisible($('ai-model-menu'))) {
+        hidePopoverSmooth($('ai-model-menu'));
+      }
+    });
     if ($('btn-ai-clear')) {
       $('btn-ai-clear').addEventListener('click', () => {
         if (state.selectedId) state.aiHistoryByCase.set(state.selectedId, []);

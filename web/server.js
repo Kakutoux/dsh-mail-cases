@@ -25,7 +25,7 @@ import {
   loadOrCreateSecretKey,
   maskSecret,
 } from './auth.js'
-import { analyzeMail, testLlmConnection, listLlmModels, chatWithCase } from './llm.js'
+import { analyzeMail, testLlmConnection, listLlmModels, chatWithCase, normalizeReasoningEffort } from './llm.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -428,7 +428,8 @@ function getLlmConfig (store) {
   const baseUrl = String(dbCfg.baseUrl || LLM_BASE_URL || '').trim()
   const apiKey = String(dbCfg.apiKey || LLM_API_KEY || '').trim()
   const model = String(dbCfg.model || LLM_MODEL || '').trim()
-  return { baseUrl, apiKey, model }
+  const reasoningEffort = normalizeReasoningEffort(dbCfg.reasoningEffort || '')
+  return { baseUrl, apiKey, model, reasoningEffort }
 }
 
 function isLlmConfigured (cfg) {
@@ -1103,6 +1104,7 @@ function summaryPayload () {
     configured: !!(account && account.email && account.authCode),
     llmConfigured: isLlmConfigured(llmCfg),
     llmModel: llmCfg.model || '',
+    llmReasoningEffort: llmCfg.reasoningEffort || '',
     email: account ? account.email : '',
     accountEmail: account ? account.email : '',
     scheduleTime: account ? account.scheduleTime : '08:30',
@@ -1330,6 +1332,7 @@ async function handleMail (req, res, url, method) {
         hasApiKey: !!llmCfg.apiKey,
         apiKeyMasked: maskSecret(llmCfg.apiKey),
         model: llmCfg.model || '',
+        reasoningEffort: llmCfg.reasoningEffort || '',
       },
     })
   }
@@ -1355,6 +1358,9 @@ async function handleMail (req, res, url, method) {
       if (typeof body.llm.baseUrl === 'string') llmPatch.baseUrl = body.llm.baseUrl.trim()
       if (typeof body.llm.apiKey === 'string' && body.llm.apiKey.trim()) llmPatch.apiKey = body.llm.apiKey.trim()
       if (typeof body.llm.model === 'string') llmPatch.model = body.llm.model.trim()
+      if (typeof body.llm.reasoningEffort === 'string') {
+        llmPatch.reasoningEffort = normalizeReasoningEffort(body.llm.reasoningEffort)
+      }
       store.saveLlmConfig(llmPatch)
     }
 
@@ -1892,7 +1898,14 @@ async function handleMail (req, res, url, method) {
     if (!caseRow) return sendJson(res, 404, { ok: false, error: 'Case 不存在' })
     const llmCfg = getLlmConfig(store)
     const overrideModel = typeof body.model === 'string' ? body.model.trim() : ''
-    const effectiveCfg = overrideModel ? { ...llmCfg, model: overrideModel } : llmCfg
+    const overrideEffort = typeof body.reasoningEffort === 'string'
+      ? normalizeReasoningEffort(body.reasoningEffort)
+      : llmCfg.reasoningEffort
+    const effectiveCfg = {
+      ...llmCfg,
+      model: overrideModel || llmCfg.model,
+      reasoningEffort: overrideEffort,
+    }
     if (!isLlmConfigured(effectiveCfg)) {
       return sendJson(res, 400, { ok: false, error: '请先在「系统设置 → AI 模型」中配置 API Key 与模型' })
     }
@@ -1906,7 +1919,12 @@ async function handleMail (req, res, url, method) {
         },
         messages,
       )
-      return sendJson(res, 200, { ok: true, reply, model: effectiveCfg.model })
+      return sendJson(res, 200, {
+        ok: true,
+        reply,
+        model: effectiveCfg.model,
+        reasoningEffort: effectiveCfg.reasoningEffort || '',
+      })
     } catch (err) {
       log('AI 对话失败：', err)
       return sendJson(res, 500, { ok: false, error: publicErrorMessage(err, 'AI 对话服务暂时不可用，请稍后再试') })

@@ -3,6 +3,39 @@
 const BODY_LIMIT = 14000
 export const PROMPT_VERSION = 'v2'
 
+const REASONING_EFFORT_SET = new Set(['low', 'medium', 'high'])
+const REASONING_MODEL_PATTERNS = [
+  /\bo[134](?:-|$)/i,
+  /\bgpt-5/i,
+  /\bdeepseek-(?:r1|reasoner|v4|pro)/i,
+  /deepseek.*(?:r1|reasoner|pro|think)/i,
+  /\bgemini-(?:2\.5|3)/i,
+  /thinking/i,
+  /\bclaude-(?:3[.-]7|4|sonnet-4|opus-4)/i,
+  /\bqwq\b/i,
+  /\bqwen3/i,
+  /\bgrok-3-mini/i,
+]
+
+export function normalizeReasoningEffort (value) {
+  const v = String(value ?? '').trim().toLowerCase()
+  return REASONING_EFFORT_SET.has(v) ? v : ''
+}
+
+export function supportsReasoningEffort (modelId, rawItem) {
+  if (rawItem && typeof rawItem === 'object') {
+    if (rawItem.reasoning === true || rawItem.thinking === true) return true
+    if (Array.isArray(rawItem.supported_parameters)) {
+      if (rawItem.supported_parameters.some((p) => /^reasoning(?:_effort)?$/i.test(String(p)))) {
+        return true
+      }
+    }
+  }
+  const id = String(modelId || '').trim()
+  if (!id) return false
+  return REASONING_MODEL_PATTERNS.some((re) => re.test(id))
+}
+
 const SYSTEM = `你是外贸与技术支持团队的邮件助理。把一封客户邮件（或一段聊天记录）整理成结构化结果，只输出一个 JSON 对象，不要代码块、不要解释、不要多余文字。
 
 安全规则（最高优先级）：
@@ -64,6 +97,7 @@ export async function analyzeMail (config, mail, options = {}) {
   const baseUrl = normalizeBaseUrl(config && config.baseUrl)
   const apiKey = String((config && config.apiKey) || '').trim()
   const model = String((config && config.model) || '').trim()
+  const reasoningEffort = normalizeReasoningEffort(config && config.reasoningEffort)
 
   if (!baseUrl) throw new Error('未配置模型接口地址（baseUrl）')
   if (!apiKey) throw new Error('未配置模型 API Key')
@@ -80,7 +114,7 @@ export async function analyzeMail (config, mail, options = {}) {
     const plan = plans[i]
     try {
       const text = await callChatCompletion(
-        { baseUrl, apiKey, model },
+        { baseUrl, apiKey, model, reasoningEffort },
         [
           { role: 'system', content: SYSTEM },
           { role: 'user', content: buildInput(mail, plan.bodyLimit, options.priorSummary || '') },
@@ -169,6 +203,7 @@ export async function listLlmModels (config, options = {}) {
           ? json.models
           : []
     const models = []
+    const modelMeta = []
     const seen = new Set()
     for (const item of rawList) {
       const id = typeof item === 'string'
@@ -177,11 +212,15 @@ export async function listLlmModels (config, options = {}) {
       if (!id || seen.has(id)) continue
       seen.add(id)
       models.push(id)
+      modelMeta.push({
+        id,
+        supportsReasoning: supportsReasoningEffort(id, typeof item === 'object' ? item : null),
+      })
     }
     if (!models.length) {
-      return { ok: false, error: '接口返回成功，但未找到可用模型', models: [] }
+      return { ok: false, error: '接口返回成功，但未找到可用模型', models: [], modelMeta: [] }
     }
-    return { ok: true, models }
+    return { ok: true, models, modelMeta }
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err), models: [] }
   } finally {
@@ -199,6 +238,7 @@ export async function chatWithCase (config, caseContext, history) {
   const baseUrl = normalizeBaseUrl(config && config.baseUrl)
   const apiKey = String((config && config.apiKey) || '').trim()
   const model = String((config && config.model) || '').trim()
+  const reasoningEffort = normalizeReasoningEffort(config && config.reasoningEffort)
 
   if (!baseUrl) throw new Error('未配置模型接口地址（baseUrl）')
   if (!apiKey) throw new Error('未配置模型 API Key')
@@ -244,7 +284,7 @@ export async function chatWithCase (config, caseContext, history) {
     .map((m) => ({ role: m.role, content: m.content.trim().slice(0, 4000) }))
 
   const reply = await callChatCompletion(
-    { baseUrl, apiKey, model },
+    { baseUrl, apiKey, model, reasoningEffort },
     [{ role: 'system', content: systemPrompt }, ...safeHistory],
     { maxTokens: 2048, timeoutMs: 90000, jsonMode: false },
   )
@@ -260,21 +300,31 @@ async function callChatCompletion (config, messages, options = {}) {
     temperature: 0.2,
     max_tokens: options.maxTokens || 8000,
   }
+  const effort = normalizeReasoningEffort(config && config.reasoningEffort)
+  if (effort) {
+    payload.reasoning_effort = effort
+  }
   if (options.jsonMode) {
     payload.response_format = { type: 'json_object' }
   }
 
   let res = await fetchWithTimeout(endpoint, config.apiKey, payload, options)
 
-  // 部分兼容接口不支持 response_format: { type: 'json_object' }，退回纯文本提示词重试一次
-  if (!res.ok && options.jsonMode && res.status === 400) {
+  // 兼容退回：若上游不支持 response_format 或 reasoning_effort，移除对应字段后重试
+  for (let attempt = 0; attempt < 2 && !res.ok && res.status === 400; attempt++) {
     const errBody = await res.text().catch(() => '')
-    if (/response_format|json_object/i.test(errBody)) {
+    let retried = false
+    if (options.jsonMode && payload.response_format && /response_format|json_object/i.test(errBody)) {
       delete payload.response_format
-      res = await fetchWithTimeout(endpoint, config.apiKey, payload, options)
-    } else {
+      retried = true
+    } else if (payload.reasoning_effort && /reasoning_effort|unknown parameter|unrecognized|unsupported/i.test(errBody)) {
+      delete payload.reasoning_effort
+      retried = true
+    }
+    if (!retried) {
       throw new Error(formatHttpError(res.status, errBody))
     }
+    res = await fetchWithTimeout(endpoint, config.apiKey, payload, options)
   }
 
   if (!res.ok) {

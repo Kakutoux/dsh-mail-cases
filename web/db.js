@@ -136,6 +136,7 @@ create table if not exists llm_config (
   baseUrl text not null default 'https://api.deepseek.com/v1',
   apiKey text not null default '',
   model text not null default 'deepseek-chat',
+  reasoningEffort text not null default '',
   updatedAt text not null default ''
 );
 
@@ -174,6 +175,7 @@ const MIGRATIONS = [
   ['messages', 'analysisState', "text default 'pending'"],
   ['messages', 'analysisError', "text default ''"],
   ['cases', 'pinnedAt', "text not null default ''"],
+  ['llm_config', 'reasoningEffort', "text not null default ''"],
 ]
 
 const ACCOUNT_FIELDS = [
@@ -188,7 +190,12 @@ const ACCOUNT_FIELDS = [
   'internalDomains',
 ]
 
-const LLM_FIELDS = ['baseUrl', 'apiKey', 'model']
+const LLM_FIELDS = ['baseUrl', 'apiKey', 'model', 'reasoningEffort']
+
+function normalizeReasoningEffort (value) {
+  const v = String(value ?? '').trim().toLowerCase()
+  return (v === 'low' || v === 'medium' || v === 'high') ? v : ''
+}
 
 function nowIso () {
   return new Date().toISOString()
@@ -1181,6 +1188,7 @@ export class WebStore {
         baseUrl: 'https://api.deepseek.com/v1',
         apiKey: '',
         model: 'deepseek-chat',
+        reasoningEffort: '',
         updatedAt: '',
       }
     }
@@ -1189,6 +1197,7 @@ export class WebStore {
       baseUrl: row.baseUrl || 'https://api.deepseek.com/v1',
       apiKey: decryptSecretWithFallback(row.apiKey || '', this.secretKey, this.legacySecretKey).plain,
       model: row.model || 'deepseek-chat',
+      reasoningEffort: normalizeReasoningEffort(row.reasoningEffort),
       updatedAt: row.updatedAt || '',
     }
   }
@@ -1202,6 +1211,8 @@ export class WebStore {
       if (key === 'apiKey') {
         const plain = String(patch.apiKey ?? '')
         values.push(plain ? encryptSecret(plain, this.secretKey) : '')
+      } else if (key === 'reasoningEffort') {
+        values.push(normalizeReasoningEffort(patch.reasoningEffort))
       } else {
         values.push(String(patch[key] ?? '').trim())
       }
