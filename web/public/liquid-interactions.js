@@ -297,6 +297,31 @@
     }
   }
 
+  function resetPopoverClamp (el) {
+    if (!el || el.dataset.clamped !== '1') return;
+    el.style.left = '';
+    el.style.right = '';
+    delete el.dataset.clamped;
+  }
+
+  function clampPopoverToViewport (el) {
+    if (!el || el.classList.contains('hidden')) return;
+    resetPopoverClamp(el);
+    const r = el.getBoundingClientRect();
+    if (r.width < 1) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const pad = 8;
+    if (r.left < pad || r.right > vw - pad) {
+      let targetLeft = r.right > vw - pad ? (vw - pad - r.width) : r.left;
+      if (targetLeft < pad) targetLeft = pad;
+      const op = el.offsetParent;
+      const opLeft = op ? op.getBoundingClientRect().left + (op.clientLeft || 0) : 0;
+      el.style.left = Math.round(targetLeft - opLeft) + 'px';
+      el.style.right = 'auto';
+      el.dataset.clamped = '1';
+    }
+  }
+
   function initGooeyPopover (triggerEl, popoverEl, opts = {}) {
     if (!triggerEl || !popoverEl) return null;
     if (gooeyPopovers.has(popoverEl)) return gooeyPopovers.get(popoverEl);
@@ -318,13 +343,18 @@
       popoverEl.classList.remove('is-closing', 'hidden');
       triggerEl.setAttribute('aria-expanded', 'true');
       activePopovers.add(popoverEl);
+      clampPopoverToViewport(popoverEl);
       const gooey = !reducedMotion() ? getOrCreateGooey(triggerEl, from) : null;
       if (gooey) {
         try { gooey.mountPanel(popoverEl); } catch {}
       }
       if (typeof opts.onOpen === 'function') opts.onOpen();
+      clampPopoverToViewport(popoverEl);
       mountAllGlassButtons(popoverEl);
-      requestAnimationFrame(() => mountAllGlassButtons(popoverEl));
+      requestAnimationFrame(() => {
+        clampPopoverToViewport(popoverEl);
+        mountAllGlassButtons(popoverEl);
+      });
     }
 
     function close () {
@@ -339,6 +369,7 @@
             closing = false;
             popoverEl.classList.remove('is-closing');
             popoverEl.classList.add('hidden');
+            resetPopoverClamp(popoverEl);
           });
           return;
         } catch {
@@ -348,6 +379,7 @@
       if (reducedMotion()) {
         popoverEl.classList.remove('is-closing');
         popoverEl.classList.add('hidden');
+        resetPopoverClamp(popoverEl);
         return;
       }
       closing = true;
@@ -358,6 +390,7 @@
         closing = false;
         popoverEl.classList.remove('is-closing');
         popoverEl.classList.add('hidden');
+        resetPopoverClamp(popoverEl);
       }, 175);
     }
 
@@ -1347,6 +1380,7 @@
     syncAllSegmented,
     mountAllGlassButtons,
     eagerInitGooeyTriggers,
+    clampPopoverToViewport,
   };
 
   // ========================================================================

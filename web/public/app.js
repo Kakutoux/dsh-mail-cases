@@ -60,12 +60,15 @@
     accountEmail: '',
     leftCollapsed: false,
     rightCollapsed: false,
+    mobileLeftOpen: false,
+    drawerRightOpen: false,
     aiHistoryByCase: new Map(),
     aiSending: false,
     llmModel: '',
     llmReasoningEffort: '',
     llmModels: [],
     llmModelCaps: new Map(),
+    aiModelInlineTarget: '',
     llmHasApiKey: false,
     segControls: {},
     statusSplitCtrl: null,
@@ -476,7 +479,106 @@
     }
   }
 
+  function isMobileViewport () {
+    return (window.innerWidth || document.documentElement.clientWidth || 1280) < 768;
+  }
+
+  function isTabletOrMobileViewport () {
+    return (window.innerWidth || document.documentElement.clientWidth || 1280) < 1280;
+  }
+
+  let drawerBackdropTimer = 0;
+  function syncDrawerBackdrop () {
+    const bd = $('drawer-backdrop');
+    if (!bd) return;
+    const anyOpen = !!(state.mobileLeftOpen || state.drawerRightOpen);
+    if (drawerBackdropTimer) {
+      clearTimeout(drawerBackdropTimer);
+      drawerBackdropTimer = 0;
+    }
+    if (anyOpen) {
+      bd.classList.remove('hidden');
+      requestAnimationFrame(() => {
+        if (state.mobileLeftOpen || state.drawerRightOpen) bd.classList.add('is-open');
+      });
+    } else {
+      bd.classList.remove('is-open');
+      if (state.liteMode) {
+        bd.classList.add('hidden');
+      } else {
+        drawerBackdropTimer = window.setTimeout(() => {
+          drawerBackdropTimer = 0;
+          if (!state.mobileLeftOpen && !state.drawerRightOpen) bd.classList.add('hidden');
+        }, 220);
+      }
+    }
+  }
+
+  function openLeftDrawer () {
+    if (!isMobileViewport()) return;
+    state.drawerRightOpen = false;
+    state.mobileLeftOpen = true;
+    const left = $('left-sidebar');
+    const right = $('right-sidebar');
+    if (right) right.classList.remove('is-drawer-open');
+    if (left) left.classList.add('is-drawer-open');
+    syncDrawerBackdrop();
+    if (window.LiquidUI) {
+      requestAnimationFrame(() => {
+        if (typeof window.LiquidUI.syncAllSegmented === 'function') window.LiquidUI.syncAllSegmented();
+        if (typeof window.LiquidUI.mountAllGlassButtons === 'function' && left) {
+          window.LiquidUI.mountAllGlassButtons(left);
+        }
+      });
+    }
+  }
+
+  function openRightDrawer () {
+    if (!isTabletOrMobileViewport()) return;
+    state.mobileLeftOpen = false;
+    state.drawerRightOpen = true;
+    const left = $('left-sidebar');
+    const right = $('right-sidebar');
+    if (left) left.classList.remove('is-drawer-open');
+    if (right) right.classList.add('is-drawer-open');
+    syncDrawerBackdrop();
+    if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function' && right) {
+      requestAnimationFrame(() => window.LiquidUI.mountAllGlassButtons(right));
+    }
+  }
+
+  function closeDrawers () {
+    if (!state.mobileLeftOpen && !state.drawerRightOpen) return;
+    state.mobileLeftOpen = false;
+    state.drawerRightOpen = false;
+    const left = $('left-sidebar');
+    const right = $('right-sidebar');
+    if (left) left.classList.remove('is-drawer-open');
+    if (right) right.classList.remove('is-drawer-open');
+    syncDrawerBackdrop();
+  }
+
   function closeTopModal () {
+    const aiEffortMenu = $('ai-effort-menu');
+    if (aiEffortMenu && !aiEffortMenu.classList.contains('hidden') && !aiEffortMenu.classList.contains('is-closing')) {
+      closeAiEffortMenu();
+      return true;
+    }
+    const aiModelMenu = $('ai-model-menu');
+    if (aiModelMenu && !aiModelMenu.classList.contains('hidden') && !aiModelMenu.classList.contains('is-closing')) {
+      if (state.aiModelInlineTarget) {
+        state.aiModelInlineTarget = '';
+        renderLlmModelUI();
+        return true;
+      }
+      closeAiEffortMenu();
+      hidePopoverSmooth(aiModelMenu);
+      return true;
+    }
+    if (state.mobileLeftOpen || state.drawerRightOpen) {
+      closeDrawers();
+      return true;
+    }
     const recPanel = $('record-float-panel');
     if (recPanel && recPanel.classList.contains('open')) {
       closeRecordPanel();
@@ -504,17 +606,6 @@
     const moreMenu = $('detail-more-menu');
     if (moreMenu && !moreMenu.classList.contains('hidden') && !moreMenu.classList.contains('is-closing')) {
       hidePopoverSmooth(moreMenu);
-      return true;
-    }
-    const aiEffortMenu = $('ai-effort-menu');
-    if (aiEffortMenu && !aiEffortMenu.classList.contains('hidden') && !aiEffortMenu.classList.contains('is-closing')) {
-      closeAiEffortMenu();
-      return true;
-    }
-    const aiModelMenu = $('ai-model-menu');
-    if (aiModelMenu && !aiModelMenu.classList.contains('hidden') && !aiModelMenu.classList.contains('is-closing')) {
-      closeAiEffortMenu();
-      hidePopoverSmooth(aiModelMenu);
       return true;
     }
     return false;
@@ -581,6 +672,7 @@
   }
 
   function closeAiPanel () {
+    state.aiModelInlineTarget = '';
     closeAiEffortMenu();
     hidePopoverSmooth($('ai-model-menu'));
     const panel = $('ai-assistant-panel');
@@ -1569,7 +1661,20 @@
 
     const spaceRight = boundRight - menuRect.right;
     const spaceLeft = menuRect.left - boundLeft;
-    const side = (spaceRight >= subW + gap || (spaceRight >= spaceLeft && spaceLeft < subW + gap)) ? 'right' : 'left';
+
+    // On mobile or narrow viewports where neither side fits a floating sub-popover,
+    // switch to inline thinking-effort options directly inside #ai-model-menu.
+    if (isMobileViewport() || (spaceRight < subW + gap && spaceLeft < subW + gap)) {
+      closeAiEffortMenu();
+      state.aiModelInlineTarget = modelName;
+      renderLlmModelUI();
+      if (window.LiquidUI && typeof window.LiquidUI.clampPopoverToViewport === 'function') {
+        requestAnimationFrame(() => window.LiquidUI.clampPopoverToViewport(menuEl));
+      }
+      return;
+    }
+
+    const side = spaceRight >= subW + gap ? 'right' : 'left';
     const rawLeft = side === 'right'
       ? (menuRect.right - wrapRect.left + gap)
       : (menuRect.left - wrapRect.left - subW - gap);
@@ -1658,13 +1763,43 @@
         }
         child.remove();
       });
-      menuEl.insertAdjacentHTML(
-        'beforeend',
-        items + emptyHint +
-        '<div class="dropdown-divider"></div>' +
-        '<button type="button" class="dropdown-item" data-ai-refresh-models="1">刷新模型列表</button>'
-      );
+      if (state.aiModelInlineTarget) {
+        const target = state.aiModelInlineTarget;
+        const isCurrentTarget = target === current;
+        const activeEffort = isCurrentTarget ? effort : '';
+        const effortHtml = EFFORT_OPTIONS.map((opt) => {
+          const selected = opt.value === activeEffort && isCurrentTarget;
+          return (
+            '<button type="button" class="dropdown-item ai-effort-option' + (selected ? ' is-selected' : '') + '" data-ai-inline-effort="' + escapeHtml(opt.value) + '">' +
+            '<span class="ai-effort-text">' +
+            '<span class="ai-effort-label">' + escapeHtml(opt.label) + '</span>' +
+            '<span class="ai-effort-desc">' + escapeHtml(opt.desc) + '</span>' +
+            '</span>' +
+            (selected ? '<span class="model-check">✓</span>' : '') +
+            '</button>'
+          );
+        }).join('');
+        menuEl.insertAdjacentHTML(
+          'beforeend',
+          '<button type="button" class="dropdown-item ai-effort-back-btn" data-ai-effort-back="1">' +
+          '<span class="ai-effort-back-arrow" aria-hidden="true">‹</span>' +
+          '<span>返回模型列表</span>' +
+          '</button>' +
+          '<div class="ai-effort-model-tag">' + escapeHtml(target) + ' · 思考强度</div>' +
+          effortHtml
+        );
+      } else {
+        menuEl.insertAdjacentHTML(
+          'beforeend',
+          items + emptyHint +
+          '<div class="dropdown-divider"></div>' +
+          '<button type="button" class="dropdown-item" data-ai-refresh-models="1">刷新模型列表</button>'
+        );
+      }
       if (!menuEl.classList.contains('hidden')) {
+        if (window.LiquidUI && typeof window.LiquidUI.clampPopoverToViewport === 'function') {
+          window.LiquidUI.clampPopoverToViewport(menuEl);
+        }
         const btn = $('btn-ai-model');
         if (btn && btn._lgGooey && typeof btn._lgGooey.refresh === 'function') {
           btn._lgGooey.refresh();
@@ -1880,9 +2015,26 @@
     if ($('btn-run-sync')) $('btn-run-sync').addEventListener('click', triggerRunSync);
     if ($('sync-status-pill')) $('sync-status-pill').addEventListener('click', triggerRunSync);
 
-    // Collapsible Left / Right Sidebars
+    // Collapsible Left / Right Sidebars & Responsive Mobile/Tablet Drawers
+    if ($('btn-mobile-drawer')) {
+      $('btn-mobile-drawer').addEventListener('click', openLeftDrawer);
+    }
+    if ($('btn-empty-open-list')) {
+      $('btn-empty-open-list').addEventListener('click', openLeftDrawer);
+    }
+    if ($('btn-close-right-drawer')) {
+      $('btn-close-right-drawer').addEventListener('click', closeDrawers);
+    }
+    if ($('drawer-backdrop')) {
+      $('drawer-backdrop').addEventListener('click', closeDrawers);
+    }
     if ($('btn-toggle-left')) {
       $('btn-toggle-left').addEventListener('click', () => {
+        if (isMobileViewport()) {
+          if (state.mobileLeftOpen) closeDrawers();
+          else openLeftDrawer();
+          return;
+        }
         state.leftCollapsed = !state.leftCollapsed;
         try { localStorage.setItem(LEFT_COLLAPSED_KEY, state.leftCollapsed ? '1' : '0'); } catch {}
         applySidebarCollapse();
@@ -1890,11 +2042,30 @@
     }
     if ($('btn-toggle-right')) {
       $('btn-toggle-right').addEventListener('click', () => {
+        if (isTabletOrMobileViewport()) {
+          if (state.drawerRightOpen) closeDrawers();
+          else openRightDrawer();
+          return;
+        }
         state.rightCollapsed = !state.rightCollapsed;
         try { localStorage.setItem(RIGHT_COLLAPSED_KEY, state.rightCollapsed ? '1' : '0'); } catch {}
         applySidebarCollapse();
       });
     }
+    window.addEventListener('resize', () => {
+      if (!isTabletOrMobileViewport()) {
+        if (state.mobileLeftOpen || state.drawerRightOpen) closeDrawers();
+      } else if (!isMobileViewport() && state.mobileLeftOpen) {
+        state.mobileLeftOpen = false;
+        const left = $('left-sidebar');
+        if (left) left.classList.remove('is-drawer-open');
+        syncDrawerBackdrop();
+      }
+      if (state.aiModelInlineTarget && !isMobileViewport()) {
+        state.aiModelInlineTarget = '';
+        renderLlmModelUI();
+      }
+    }, { passive: true });
 
     // Click-to-copy customer email in floating header
     if ($('detail-email')) {
@@ -1911,7 +2082,12 @@
     }
 
     // New Case & Settings
-    if ($('btn-new-case')) $('btn-new-case').addEventListener('click', () => openComposer('create', $('btn-new-case')));
+    if ($('btn-new-case')) {
+      $('btn-new-case').addEventListener('click', () => {
+        if (isMobileViewport()) closeDrawers();
+        openComposer('create', $('btn-new-case'));
+      });
+    }
     if ($('btn-append-msg')) {
       $('btn-append-msg').addEventListener('click', () => {
         if (!state.selectedId) return;
@@ -1920,6 +2096,7 @@
     }
     if ($('btn-open-settings')) {
       $('btn-open-settings').addEventListener('click', () => {
+        if (isMobileViewport()) closeDrawers();
         loadSettings();
         const settingsBody = $('modal-settings') && $('modal-settings').querySelector('.modal-body-scroll');
         if (settingsBody) settingsBody.scrollTop = 0;
@@ -2096,10 +2273,12 @@
         if (!menu) return;
         // 再次点击触发按钮时，无论打开了一层还是两层，直接全部收回
         if (isAiMenuVisible(menu)) {
+          state.aiModelInlineTarget = '';
           closeAiEffortMenu();
           hidePopoverSmooth(menu);
           return;
         }
+        state.aiModelInlineTarget = '';
         renderLlmModelUI();
         if (window.LiquidUI && typeof window.LiquidUI.attachMenuHoverGlide === 'function') {
           window.LiquidUI.attachMenuHoverGlide(menu, '.dropdown-item');
@@ -2117,12 +2296,28 @@
     if ($('ai-model-menu')) {
       $('ai-model-menu').addEventListener('click', async (e) => {
         e.stopPropagation();
+        if (e.target.closest('[data-ai-effort-back]')) {
+          state.aiModelInlineTarget = '';
+          renderLlmModelUI();
+          return;
+        }
+        const inlineEffortBtn = e.target.closest('[data-ai-inline-effort]');
+        if (inlineEffortBtn) {
+          const effort = inlineEffortBtn.getAttribute('data-ai-inline-effort') || '';
+          const targetModel = state.aiModelInlineTarget || state.llmModel;
+          state.aiModelInlineTarget = '';
+          closeAiEffortMenu();
+          hidePopoverSmooth($('ai-model-menu'));
+          if (targetModel) await selectAiModel(targetModel, effort);
+          return;
+        }
         const pickBtn = e.target.closest('[data-ai-select-model]');
         if (pickBtn) {
           const modelName = pickBtn.getAttribute('data-ai-select-model');
           if (pickBtn.getAttribute('data-has-reasoning') === '1') {
             openAiEffortMenu(modelName, pickBtn);
           } else {
+            state.aiModelInlineTarget = '';
             closeAiEffortMenu();
             hidePopoverSmooth($('ai-model-menu'));
             await selectAiModel(modelName, '');
@@ -2130,6 +2325,7 @@
           return;
         }
         if (e.target.closest('[data-ai-refresh-models]')) {
+          state.aiModelInlineTarget = '';
           closeAiEffortMenu();
           await fetchLlmModels({ silent: false });
         }
@@ -2142,6 +2338,7 @@
         if (!effortBtn) return;
         const effort = effortBtn.getAttribute('data-ai-effort') || '';
         const targetModel = aiEffortTargetModel || state.llmModel;
+        state.aiModelInlineTarget = '';
         closeAiEffortMenu();
         hidePopoverSmooth($('ai-model-menu'));
         if (targetModel) {
@@ -2149,13 +2346,18 @@
         }
       });
     }
-    // 逐层收回：第一次点击空白处只关思考强度子弹窗；第二次再关模型主弹窗
+    // 逐层收回：第一次点击空白处只关思考强度子弹窗（或返回模型列表）；第二次再关模型主弹窗
     document.addEventListener('click', () => {
       if (isAiMenuVisible($('ai-effort-menu'))) {
         closeAiEffortMenu();
         return;
       }
       if (isAiMenuVisible($('ai-model-menu'))) {
+        if (state.aiModelInlineTarget) {
+          state.aiModelInlineTarget = '';
+          renderLlmModelUI();
+          return;
+        }
         hidePopoverSmooth($('ai-model-menu'));
       }
     });
@@ -2203,6 +2405,7 @@
       const card = e.target.closest('[data-case-id]');
       if (card) {
         selectCase(Number(card.getAttribute('data-case-id')));
+        if (isMobileViewport()) closeDrawers();
       }
     });
 
