@@ -1,14 +1,20 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const scryptAsync = promisify(crypto.scrypt)
 
 const SCRYPT_KEY_LEN = 64
-const ENC_PREFIX = 'enc:v1:'
+const AES_IV_LEN = 12
+const AES_TAG_LEN = 16
+const ENC_PREFIX_V1 = 'enc:v1:'
 const SESSION_COOKIE_NAME = 'mc_session'
 
-/**
- * 使用 scrypt 生成带随机盐的密码哈希：`${saltHex}:${derivedHex}`
- */
+// 预生成虚拟哈希：当登录用户名不存在时同样执行一次异步 scrypt，消除 50ms 用户名枚举时序侧信道
+const DUMMY_SALT = crypto.randomBytes(16)
+const DUMMY_DERIVED = crypto.scryptSync('__mail_cases_dummy_pwd__', DUMMY_SALT, SCRYPT_KEY_LEN)
+
 export function hashPassword (password) {
   const pwd = String(password ?? '')
   const salt = crypto.randomBytes(16)
@@ -16,47 +22,62 @@ export function hashPassword (password) {
   return `${salt.toString('hex')}:${derived.toString('hex')}`
 }
 
-/**
- * 常量时间密码校验
- */
-export function verifyPassword (password, storedHash) {
-  if (typeof storedHash !== 'string' || !storedHash.includes(':')) return false
-  const parts = storedHash.split(':')
-  if (parts.length !== 2) return false
-  const [saltHex, expectedHex] = parts
-  if (!saltHex || !expectedHex) return false
+export async function hashPasswordAsync (password) {
+  const pwd = String(password ?? '')
+  const salt = crypto.randomBytes(16)
+  const derived = await scryptAsync(pwd, salt, SCRYPT_KEY_LEN)
+  return `${salt.toString('hex')}:${Buffer.from(derived).toString('hex')}`
+}
 
+function parseStoredHash (storedHash) {
+  if (typeof storedHash !== 'string' || !storedHash.includes(':')) return null
+  const parts = storedHash.split(':')
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null
   try {
-    const salt = Buffer.from(saltHex, 'hex')
-    const expected = Buffer.from(expectedHex, 'hex')
-    if (salt.length === 0 || expected.length !== SCRYPT_KEY_LEN) return false
-    const actual = crypto.scryptSync(String(password ?? ''), salt, SCRYPT_KEY_LEN)
-    if (actual.length !== expected.length) return false
-    return crypto.timingSafeEqual(actual, expected)
+    const salt = Buffer.from(parts[0], 'hex')
+    const expected = Buffer.from(parts[1], 'hex')
+    if (salt.length === 0 || expected.length !== SCRYPT_KEY_LEN) return null
+    return { salt, expected }
+  } catch {
+    return null
+  }
+}
+
+export function verifyPassword (password, storedHash) {
+  const parsed = parseStoredHash(storedHash)
+  if (!parsed) return false
+  try {
+    const actual = crypto.scryptSync(String(password ?? ''), parsed.salt, SCRYPT_KEY_LEN)
+    return actual.length === parsed.expected.length && crypto.timingSafeEqual(actual, parsed.expected)
   } catch {
     return false
   }
 }
 
-/**
- * 生成 32 字节随机会话令牌（hex）
- */
+export async function verifyPasswordTimingSafeAsync (password, storedHash) {
+  const parsed = parseStoredHash(storedHash)
+  const salt = parsed ? parsed.salt : DUMMY_SALT
+  const expected = parsed ? parsed.expected : DUMMY_DERIVED
+  try {
+    const raw = await scryptAsync(String(password ?? ''), salt, SCRYPT_KEY_LEN)
+    const actual = Buffer.from(raw)
+    const equal = actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
+    return !!(parsed && equal)
+  } catch {
+    return false
+  }
+}
+
 export function generateToken () {
   return crypto.randomBytes(32).toString('hex')
 }
 
-/**
- * 基于 AUTH_SECRET 对会话令牌做 HMAC-SHA256 哈希，数据库仅存哈希值
- */
 export function hashSessionToken (token, authSecret) {
   const secret = String(authSecret || '')
   if (!secret) throw new Error('AUTH_SECRET 不能为空')
   return crypto.createHmac('sha256', secret).update(String(token || '')).digest('hex')
 }
 
-/**
- * 从环境变量密钥派生 32 字节 AES-256-GCM 对称加密密钥
- */
 export function deriveEncryptionKey (secret) {
   if (Buffer.isBuffer(secret) && secret.length === 32) return secret
   const text = Buffer.isBuffer(secret) ? secret.toString('utf8') : String(secret ?? '')
@@ -64,24 +85,16 @@ export function deriveEncryptionKey (secret) {
   return crypto.createHash('sha256').update('mail-cases:aes-256-gcm:v1:').update(text).digest()
 }
 
-/**
- * 对敏感凭据做脱敏展示（如 sk-****1234），绝对禁止向前端返回明文
- */
 export function maskSecret (value) {
   const v = String(value ?? '').trim()
   if (!v) return ''
   if (v.length <= 4) return '****'
   if (v.length <= 8) return v[0] + '****' + v.slice(-2)
   const prefixMatch = /^([a-zA-Z]{2,4}[-_])/.exec(v)
-  if (prefixMatch) {
-    return prefixMatch[1] + '****' + v.slice(-4)
-  }
+  if (prefixMatch) return prefixMatch[1] + '****' + v.slice(-4)
   return v.slice(0, 2) + '****' + v.slice(-4)
 }
 
-/**
- * 解析 HTTP Cookie 请求头为键值对象
- */
 export function parseCookies (cookieHeader) {
   const cookies = Object.create(null)
   if (!cookieHeader || typeof cookieHeader !== 'string') return cookies
@@ -100,9 +113,6 @@ export function parseCookies (cookieHeader) {
   return cookies
 }
 
-/**
- * 构建登录会话 Set-Cookie 响应头
- */
 export function buildSessionCookie (token, { remember = false, maxAgeDays = 30, secure = false } = {}) {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(String(token || ''))}`,
@@ -114,38 +124,33 @@ export function buildSessionCookie (token, { remember = false, maxAgeDays = 30, 
     const maxAgeSec = Math.max(0, Math.floor(Number(maxAgeDays || 30) * 86400))
     parts.push(`Max-Age=${maxAgeSec}`)
   }
-  if (secure) {
-    parts.push('Secure')
-  }
+  if (secure) parts.push('Secure')
   return parts.join('; ')
 }
 
-/**
- * 构建清除会话 Cookie 的响应头
- */
 export function buildClearSessionCookie ({ secure = false } = {}) {
-  const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0',
-  ]
-  if (secure) {
-    parts.push('Secure')
-  }
+  const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0']
+  if (secure) parts.push('Secure')
   return parts.join('; ')
 }
 
 /**
- * 内存滑动窗口限流器（用于登录防爆破，默认同一 IP 15 分钟内最多允许失败 5 次）
+ * 抗洪泛驱逐的内存限流器：优先清理过期键与未触发封禁的低频探测键，防止伪造海量键挤掉已封禁攻击源。
  */
 export function createRateLimiter ({ maxAttempts = 5, windowMs = 15 * 60 * 1000, maxKeys = 10000 } = {}) {
   const records = new Map()
 
-  function pruneExpired (now) {
+  function makeRoom (now) {
     for (const [k, entry] of records.entries()) {
       if (now >= entry.resetAt) records.delete(k)
+    }
+    if (records.size < maxKeys) return
+    // 优先驱逐未达到封禁阈值的单次探测键，保护已锁定条目
+    for (const [k, entry] of records.entries()) {
+      if (entry.count < maxAttempts) {
+        records.delete(k)
+        if (records.size < maxKeys) return
+      }
     }
     while (records.size >= maxKeys) {
       const oldestKey = records.keys().next().value
@@ -176,15 +181,16 @@ export function createRateLimiter ({ maxAttempts = 5, windowMs = 15 * 60 * 1000,
           remaining: Math.max(0, maxAttempts - (entry ? entry.count : 0)),
         }
       }
-      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
-      return { allowed: false, retryAfterSec, remaining: 0 }
+      return {
+        allowed: false,
+        retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+        remaining: 0,
+      }
     },
     fail (key) {
       const now = Date.now()
       const k = String(key || 'global')
-      if (!records.has(k) && records.size >= maxKeys) {
-        pruneExpired(now)
-      }
+      if (!records.has(k) && records.size >= maxKeys) makeRoom(now)
       let entry = getEntry(k, now)
       if (!entry) {
         entry = { count: 1, resetAt: now + windowMs }
@@ -207,13 +213,14 @@ export function createRateLimiter ({ maxAttempts = 5, windowMs = 15 * 60 * 1000,
     consume (key) {
       const now = Date.now()
       const k = String(key || 'global')
-      if (!records.has(k) && records.size >= maxKeys) {
-        pruneExpired(now)
-      }
+      if (!records.has(k) && records.size >= maxKeys) makeRoom(now)
       let entry = getEntry(k, now)
       if (entry && entry.count >= maxAttempts) {
-        const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
-        return { allowed: false, retryAfterSec, remaining: 0 }
+        return {
+          allowed: false,
+          retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+          remaining: 0,
+        }
       }
       if (!entry) {
         entry = { count: 1, resetAt: now + windowMs }
@@ -230,71 +237,52 @@ export function createRateLimiter ({ maxAttempts = 5, windowMs = 15 * 60 * 1000,
   }
 }
 
-/**
- * 使用 AES-256-GCM 加密敏感字段，格式：enc:v1:iv:tag:data（均为 base64）
- */
 export function encryptSecret (plain, keyBuffer) {
   const text = String(plain ?? '')
   if (!text) return ''
-  if (text.startsWith(ENC_PREFIX)) return text
+  if (text.startsWith(ENC_PREFIX_V1)) return text
   const key = normalizeKey(keyBuffer)
-  const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
+  const iv = crypto.randomBytes(AES_IV_LEN)
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: AES_TAG_LEN })
   const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
-  return `${ENC_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`
+  return `${ENC_PREFIX_V1}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`
 }
 
-/**
- * 解密 AES-256-GCM 密文；不以 enc:v1: 开头则原样返回以兼容旧版明文 cases.db
- */
 export function decryptSecret (cipher, keyBuffer) {
   const text = String(cipher ?? '')
   if (!text) return ''
-  if (!text.startsWith(ENC_PREFIX)) return text
-  const body = text.slice(ENC_PREFIX.length)
-  const parts = body.split(':')
+  if (!text.startsWith(ENC_PREFIX_V1)) return text
+  const parts = text.slice(ENC_PREFIX_V1.length).split(':')
   if (parts.length !== 3) return ''
   const [ivB64, tagB64, dataB64] = parts
   try {
     const key = normalizeKey(keyBuffer)
     const iv = Buffer.from(ivB64, 'base64')
     const tag = Buffer.from(tagB64, 'base64')
+    if (iv.length !== AES_IV_LEN || tag.length !== AES_TAG_LEN) return ''
     const data = Buffer.from(dataB64, 'base64')
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv)
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: AES_TAG_LEN })
     decipher.setAuthTag(tag)
-    const decrypted = Buffer.concat([decipher.update(data), decipher.final()])
-    return decrypted.toString('utf8')
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')
   } catch {
     return ''
   }
 }
 
-/**
- * 使用主密钥（及可选旧密钥回退）解密密文，并提示是否需要重加密升级
- */
 export function decryptSecretWithFallback (cipher, primaryKey, fallbackKey = null) {
   const text = String(cipher ?? '')
   if (!text) return { plain: '', needsReencrypt: false }
-  if (!text.startsWith(ENC_PREFIX)) {
-    return { plain: text, needsReencrypt: true }
-  }
+  if (!text.startsWith(ENC_PREFIX_V1)) return { plain: text, needsReencrypt: true }
   const primaryPlain = decryptSecret(text, primaryKey)
-  if (primaryPlain) {
-    return { plain: primaryPlain, needsReencrypt: false }
-  }
+  if (primaryPlain) return { plain: primaryPlain, needsReencrypt: false }
   if (fallbackKey) {
     const fallbackPlain = decryptSecret(text, fallbackKey)
-    if (fallbackPlain) {
-      return { plain: fallbackPlain, needsReencrypt: true }
-    }
+    if (fallbackPlain) return { plain: fallbackPlain, needsReencrypt: true }
   }
   return { plain: '', needsReencrypt: false }
 }
 
-/**
- * 只读加载 <dataDir>/.secret.key（不存在时返回 null，不创建新文件）
- */
 export function readExistingSecretKey (dataDir) {
   const keyFile = path.join(dataDir, '.secret.key')
   if (!fs.existsSync(keyFile)) return null
@@ -302,9 +290,7 @@ export function readExistingSecretKey (dataDir) {
     const raw = fs.readFileSync(keyFile)
     if (raw.length === 32) return raw
     const text = raw.toString('utf8').trim()
-    if (/^[0-9a-fA-F]{64}$/.test(text)) {
-      return Buffer.from(text, 'hex')
-    }
+    if (/^[0-9a-fA-F]{64}$/.test(text)) return Buffer.from(text, 'hex')
     const decoded = Buffer.from(text, 'base64')
     if (decoded.length === 32) return decoded
   } catch {
@@ -313,9 +299,6 @@ export function readExistingSecretKey (dataDir) {
   return null
 }
 
-/**
- * 从 <dataDir>/.secret.key 读取或创建 32 字节主密钥
- */
 export function loadOrCreateSecretKey (dataDir) {
   fs.mkdirSync(dataDir, { recursive: true })
   const existing = readExistingSecretKey(dataDir)
@@ -326,7 +309,7 @@ export function loadOrCreateSecretKey (dataDir) {
   try {
     fs.chmodSync(keyFile, 0o600)
   } catch {
-    // Windows 或不支持 chmod 的文件系统忽略
+    // Windows 忽略
   }
   return key
 }

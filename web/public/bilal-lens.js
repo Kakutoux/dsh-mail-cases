@@ -1863,21 +1863,47 @@ function createEngine() {
     });
     const ABSOLUTE = /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|black|white|transparent)$/i;
     const resolved = new Map();
+    const _parseFastColor = (css) => {
+        const s = String(css || '').trim().toLowerCase();
+        if (s === 'transparent') return [0, 0, 0, 0];
+        if (s === 'black') return [0, 0, 0, 1];
+        if (s === 'white') return [1, 1, 1, 1];
+        let m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s);
+        if (m) {
+            let h = m[1];
+            if (h.length === 3 || h.length === 4) h = h.split('').map((c) => c + c).join('');
+            return [
+                parseInt(h.slice(0, 2), 16) / 255,
+                parseInt(h.slice(2, 4), 16) / 255,
+                parseInt(h.slice(4, 6), 16) / 255,
+                h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+            ];
+        }
+        m = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*(?:[,/]\s*([\d.]+%?))?\s*\)$/.exec(s);
+        if (m) {
+            const a = m[4] === undefined ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+            return [
+                Math.min(1, Math.max(0, parseFloat(m[1]) / 255)),
+                Math.min(1, Math.max(0, parseFloat(m[2]) / 255)),
+                Math.min(1, Math.max(0, parseFloat(m[3]) / 255)),
+                Math.min(1, Math.max(0, Number.isFinite(a) ? a : 1)),
+            ];
+        }
+        return null;
+    };
     const resolveColor = (css)=>{
-        if (!probe) return [
-            1,
-            1,
-            1,
-            1
-        ];
         const fixed = ABSOLUTE.test(css) && !/currentcolor/i.test(css);
         const known = fixed ? resolved.get(css) : undefined;
-        if (known) return [
-            known[0],
-            known[1],
-            known[2],
-            known[3]
-        ];
+        if (known) return [known[0], known[1], known[2], known[3]];
+        const fast = _parseFastColor(css);
+        if (fast) {
+            if (fixed) {
+                if (resolved.size > 400) resolved.clear();
+                resolved.set(css, fast);
+            }
+            return [fast[0], fast[1], fast[2], fast[3]];
+        }
+        if (!probe) return [1, 1, 1, 1];
         const span = document.createElement('span');
         span.style.color = css;
         document.body.appendChild(span);
@@ -1889,19 +1915,9 @@ function createEngine() {
         const [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data;
         if (fixed) {
             if (resolved.size > 400) resolved.clear();
-            resolved.set(css, [
-                r / 255,
-                g / 255,
-                b / 255,
-                a / 255
-            ]);
+            resolved.set(css, [r / 255, g / 255, b / 255, a / 255]);
         }
-        return [
-            r / 255,
-            g / 255,
-            b / 255,
-            a / 255
-        ];
+        return [r / 255, g / 255, b / 255, a / 255];
     };
     const pointer = {
         x: 0,
@@ -2942,6 +2958,13 @@ function createEngine() {
                 }
             }
             if (moving || glowing || v.dirty || again || relight || fading) {
+                const onlyRelight = !(moving || glowing || v.dirty || again || fading);
+                if (onlyRelight && pointer.active) {
+                    const litInfo = lights.get(v);
+                    if (litInfo && (Math.abs(pointer.x - litInfo.sx) > litInfo.hx + 160 || Math.abs(pointer.y - litInfo.sy) > litInfo.hy + 160)) {
+                        continue;
+                    }
+                }
                 const kept = !(moving || glowing || v.dirty || again || relight);
                 const refresh = v.dirty;
                 v.dirty = false;
@@ -3063,14 +3086,15 @@ function createEngine() {
         passive: true,
         capture: true
     });
+    const pointerMoveOpenCheck = { count: 0 };
     window.addEventListener('pointermove', (e)=>{
         if (e.pointerType !== 'mouse') return;
         pointer.x = e.clientX;
         pointer.y = e.clientY;
         pointer.active = true;
         pointer.moved = true;
-        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .segmented-tabs, .has-bilal-switch') : null;
-        if (!target && !turning.size && !pulls.size && !document.querySelector('[data-glass-popup][data-open]')) return;
+        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .has-bilal-switch') : null;
+        if (!target && !turning.size && !pulls.size && !pointerMoveOpenCheck.count) return;
         wake();
     }, {
         passive: true
@@ -3300,8 +3324,12 @@ function createEngine() {
     window.addEventListener('resize', invalidateAll, {
         passive: true
     });
-    glCanvas.addEventListener('webglcontextlost', ()=>{
+    glCanvas.addEventListener('webglcontextlost', (ev)=>{
+        ev.preventDefault();
         dead = true;
+        document.querySelectorAll('.has-bilal-lens').forEach((n)=>n.classList.remove('has-bilal-lens'));
+        document.querySelectorAll('.has-bilal-switch').forEach((n)=>n.classList.remove('has-bilal-switch'));
+        document.documentElement.classList.remove('has-bilal-engine');
         for (const v of views){
             v.lost();
             v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height);
@@ -3316,8 +3344,10 @@ function createEngine() {
         startCoast();
         engine = undefined;
     });
+    const setOpenPopupCount = (delta)=>{ pointerMoveOpenCheck.count = Math.max(0, pointerMoveOpenCheck.count + delta); };
     return {
         prepare,
+        setOpenPopupCount,
         add: (v)=>{
             views.add(v);
             meltsChanged = true;
@@ -4463,13 +4493,33 @@ function drawAround(ctx, root, box, reach, options) {
             ctx.drawImage(entry.img, dx, dy, dw, dh);
         }
     } else {
-        const grad = ctx.createLinearGradient(ox, oy, ox, oy + oh);
-        if (isDark) {
-            grad.addColorStop(0, '#1E293B');
-            grad.addColorStop(1, '#0F141C');
-        } else {
-            grad.addColorStop(0, '#DCE6EE');
-            grad.addColorStop(1, '#B8C9D6');
+        // 解析内置 CSS 渐变壁纸并按视口坐标绘制，确保 4 套渐变预设折射颜色准确无偏差
+        const vw = Math.max(1, window.innerWidth || 1280);
+        const vh = Math.max(1, window.innerHeight || 720);
+        const bgFull = wp ? (wp.style.background || getComputedStyle(wp).backgroundImage || '') : '';
+        const lin = /linear-gradient\(\s*([\d.]+)deg\s*,\s*([^)]+)\)/i.exec(bgFull);
+        const rad = (lin ? parseFloat(lin[1]) : 180) * Math.PI / 180;
+        const dx = Math.sin(rad) * vw * 0.5;
+        const dy = -Math.cos(rad) * vh * 0.5;
+        const cx = vw * 0.5 - (box.left - reach) + ox;
+        const cy = vh * 0.5 - (box.top - reach) + oy;
+        const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+        const rawStops = lin ? lin[2].split(/,(?![^(]*\))/) : [];
+        let added = 0;
+        rawStops.forEach((part, idx) => {
+            const sm = /^\s*(#[0-9a-f]{3,8}|rgba?\([^)]+\))\s*(?:([\d.]+)%)?\s*$/i.exec(part);
+            if (!sm) return;
+            const pos = sm[2] !== undefined ? Math.max(0, Math.min(1, parseFloat(sm[2]) / 100)) : (rawStops.length > 1 ? idx / (rawStops.length - 1) : 0);
+            try { grad.addColorStop(pos, sm[1]); added++; } catch {}
+        });
+        if (!added) {
+            if (isDark) {
+                grad.addColorStop(0, '#1E293B');
+                grad.addColorStop(1, '#0F141C');
+            } else {
+                grad.addColorStop(0, '#DCE6EE');
+                grad.addColorStop(1, '#B8C9D6');
+            }
         }
         ctx.fillStyle = grad;
         ctx.fillRect(ox, oy, ow, oh);
@@ -5957,14 +6007,17 @@ function createMorph(matchWidth, opening, from) {
             dirty();
         });
         io.observe(el);
-        const ro = new ResizeObserver(dirty);
+        const ro = new ResizeObserver(()=>{
+            if (document.documentElement.hasAttribute('data-sidebar-resizing')) return;
+            dirty();
+        });
         ro.observe(el);
         const onScroll = (ev)=>{
-            if (!(ev.target instanceof Element)) {
-                for (const p of [
-                    ...pages,
-                    panelPage
-                ])if (p) p.scrolled = true;
+            const t = ev.target;
+            // 仅当滚动容器实际包含当前按钮或展开面板时才重绘，避免滚动列表/聊天流唤醒全屏 50 个静止按钮
+            if (t instanceof Element && !t.contains(el) && !(panelEl && t.contains(panelEl))) return;
+            if (!(t instanceof Element)) {
+                for (const p of [...pages, panelPage]) if (p) p.scrolled = true;
             }
             if (triggerView) triggerView.repaint = true;
             if (panelView) panelView.repaint = true;
@@ -6153,7 +6206,10 @@ function createMorph(matchWidth, opening, from) {
                 'style'
             ]
         });
-        const ro = new ResizeObserver(dirty);
+        const ro = new ResizeObserver(()=>{
+            if (document.documentElement.hasAttribute('data-sidebar-resizing')) return;
+            dirty();
+        });
         ro.observe(el);
         const io = new IntersectionObserver(([entry])=>{
             view.visible = entry.isIntersecting;
@@ -6306,6 +6362,10 @@ function createMorph(matchWidth, opening, from) {
 
       panelEl.removeAttribute('data-ending-style');
       panelEl.setAttribute('data-open', '');
+      {
+        const eng = getGlassEngine();
+        if (eng && eng.setOpenPopupCount) eng.setOpenPopupCount(1);
+      }
       detachPanel = morph.setPanel(surfCanvas, holdSpan, shadowSpan);
       morph.wake();
     }
@@ -6345,6 +6405,8 @@ function createMorph(matchWidth, opening, from) {
         if (onDone) onDone();
         panelEl.removeAttribute('data-open');
         panelEl.removeAttribute('data-ending-style');
+        const eng = getGlassEngine();
+        if (eng && eng.setOpenPopupCount) eng.setOpenPopupCount(-1);
       };
       pendingClose = finish;
       morph.onLanded(finish);
@@ -7202,12 +7264,23 @@ function setLite(enabled) {
   }
 }
 
+let bilalGlassAlpha = 0.52;
+function setGlassAlpha(alpha) {
+  const n = Number(alpha);
+  if (!Number.isFinite(n)) return;
+  bilalGlassAlpha = Math.max(0.2, Math.min(0.88, n > 1 ? n / 100 : n));
+  if (bilalEngine && typeof bilalEngine.invalidateAll === 'function') {
+    bilalEngine.invalidateAll();
+  }
+}
+
 window.BilalGlass = {
   getEngine: getGlassEngine,
   mountLens: mountBilalGlassLens,
   mountSwitch: mountBilalGlassSwitch,
   attachGooeyTrigger: PopupModule.attachGooeyTrigger,
   onWallpaperChange,
+  setGlassAlpha,
   setLite,
 };
 

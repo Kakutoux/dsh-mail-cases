@@ -19,13 +19,8 @@
     qq: 'QQ',
     other: '其他',
   };
-  const KIND_LABEL = {
-    email: '邮件',
-    manual: '人工',
-    status: '状态',
-  };
-
   const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+  const MAX_TOTAL_UPLOAD_BYTES = 18 * 1024 * 1024;
   const THEME_KEY = 'mc_theme';
   const LITE_KEY = 'mc_lite_mode';
   const LEFT_COLLAPSED_KEY = 'mc_left_collapsed';
@@ -35,7 +30,6 @@
   const ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2.5 12h2M19.5 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"/></svg>';
   const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg>';
   const ICON_PIN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4H7v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1v3.76Z"/></svg>';
-  const ICON_CHEVRON = '<svg class="date-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
   const ICON_CLIP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
 
   // ---------- App State ----------
@@ -49,13 +43,13 @@
     from: '',
     to: '',
     viewMode: 'bilingual',
-    detailTab: 'overview',
     cases: [],
+    casesFp: '',
+    detailFp: '',
     selectedId: null,
     selectedCase: null,
     selectedMessages: [],
     selectedRecords: [],
-    collapsedDates: new Set(),
     summary: null,
     accountEmail: '',
     leftCollapsed: false,
@@ -63,7 +57,8 @@
     mobileLeftOpen: false,
     drawerRightOpen: false,
     aiHistoryByCase: new Map(),
-    aiSending: false,
+    aiSendingCases: new Set(),
+    aiClearGenByCase: new Map(),
     llmModel: '',
     llmReasoningEffort: '',
     llmModels: [],
@@ -73,12 +68,18 @@
     segControls: {},
     statusSplitCtrl: null,
     pollTimer: null,
+    pollInFlight: false,
     searchTimer: null,
-    composerMode: 'create', // 'create' | 'append'
+    casesReqSeq: 0,
+    casesAbort: null,
+    detailReqSeq: 0,
+    detailAbort: null,
+    composerMode: 'create',
     composerSource: 'wechat',
-    composerFiles: [], // { name, mime, size, data (base64), previewUrl }
+    composerFiles: [],
+    pendingFileReads: 0,
+    pasteSeq: 0,
     confirmResolver: null,
-    loadingCases: false,
   };
 
   // ---------- Helpers ----------
@@ -95,86 +96,20 @@
       .replace(/'/g, '&#39;');
   }
 
-  const ALLOWED_HTML_TAGS = new Set([
-    'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'del',
-    'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'hr',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'span', 'div',
-    'table', 'thead', 'tbody', 'tr', 'th', 'td',
-  ]);
   const ALLOWED_STATUS_SET = new Set(['todo', 'doing', 'waiting', 'done', 'muted']);
   const ALLOWED_SOURCE_SET = new Set(['email', 'wechat', 'qq', 'other']);
 
-  function safeUrl (rawUrl) {
-    const u = String(rawUrl ?? '').trim();
-    if (!u) return '';
-    if (u.startsWith('/') || u.startsWith('#')) return u;
-    try {
-      const parsed = new URL(u, window.location.origin);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
-        return parsed.href;
-      }
-    } catch {}
-    return '';
-  }
-
-  // 零依赖 HTML 消毒函数（防御纵深：当前邮件正文仅走纯文本 escapeHtml，如未来需渲染 HTML 可直接调用）
-  function sanitizeHtml (dirty) {
-    const raw = String(dirty ?? '');
-    if (!raw) return '';
-    if (typeof DOMParser === 'undefined') return escapeHtml(raw);
-    const doc = new DOMParser().parseFromString(raw, 'text/html');
-    const cleanNode = (node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        return document.createTextNode(node.textContent || '');
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return document.createDocumentFragment();
-      const tag = node.tagName.toLowerCase();
-      if (!ALLOWED_HTML_TAGS.has(tag)) {
-        if (['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'noscript', 'template'].includes(tag)) {
-          return document.createDocumentFragment();
-        }
-        const frag = document.createDocumentFragment();
-        Array.from(node.childNodes).forEach((child) => frag.appendChild(cleanNode(child)));
-        return frag;
-      }
-      const el = document.createElement(tag);
-      if (tag === 'a') {
-        const href = safeUrl(node.getAttribute('href'));
-        if (href) {
-          el.setAttribute('href', href);
-          el.setAttribute('target', '_blank');
-          el.setAttribute('rel', 'noopener noreferrer');
-        }
-      }
-      Array.from(node.childNodes).forEach((child) => el.appendChild(cleanNode(child)));
-      return el;
-    };
-    const out = document.createElement('div');
-    Array.from(doc.body.childNodes).forEach((child) => out.appendChild(cleanNode(child)));
-    return out.innerHTML;
-  }
-
-  // 对外保留统一安全工具引用（防止死代码并便于后续扩展）
-  window.__mcSanitizeHtml = sanitizeHtml;
-
-  function formatTime (iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    const pad = (n) => String(n).padStart(2, '0');
-    return (
-      d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-      ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes())
-    );
-  }
-
-  function formatShortTime (iso) {
+  function formatCompactTime (iso, sep = '-') {
     if (!iso) return '';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
     const pad = (n) => String(n).padStart(2, '0');
-    return pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    const yearPrefix = d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + sep : '';
+    return yearPrefix + pad(d.getMonth() + 1) + sep + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
+
+  function formatShortTime (iso) { return formatCompactTime(iso, '/'); }
+  function formatBubbleTime (iso) { return formatCompactTime(iso, '-'); }
 
   function formatBytes (bytes) {
     const n = Number(bytes) || 0;
@@ -190,23 +125,12 @@
     return /\.(png|jpe?g|gif|webp|bmp)$/i.test(String(name || ''));
   }
 
-  function dateLabel (dateStr) {
-    if (!dateStr) return '更早';
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-    const yest = new Date(now.getTime() - 86400000);
-    const yesterday = yest.getFullYear() + '-' + pad(yest.getMonth() + 1) + '-' + pad(yest.getDate());
-    if (dateStr === today) return '今天 · ' + dateStr;
-    if (dateStr === yesterday) return '昨天 · ' + dateStr;
-    return dateStr;
-  }
-
   async function api (url, options = {}) {
     const opts = {
       credentials: 'same-origin',
       headers: { Accept: 'application/json', ...(options.headers || {}) },
       method: options.method || 'GET',
+      signal: options.signal,
     };
     if (options.body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
@@ -221,10 +145,38 @@
       data = { ok: false, error: text || ('HTTP ' + res.status) };
     }
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
-      showLogin();
+      showLogin('登录已过期，请重新登录', { preserveDraft: true });
       throw new Error('登录已过期，请重新登录');
     }
     return { status: res.status, ok: res.ok, data };
+  }
+
+  async function downloadWithAuth (url, fallbackName) {
+    try {
+      const res = await fetch(url, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        showLogin('登录已过期，请重新登录', { preserveDraft: true });
+        return;
+      }
+      if (!res.ok) {
+        toast('导出失败（HTTP ' + res.status + '）', 'error');
+        return;
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('content-disposition') || '';
+      const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+      const name = m ? decodeURIComponent(m[1]) : fallbackName;
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    } catch {
+      toast('导出失败，请检查网络连接', 'error');
+    }
   }
 
   // ---------- Toast ----------
@@ -400,14 +352,6 @@
     return raw.slice(0, 2).toUpperCase();
   }
 
-  function formatBubbleTime (iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    const pad = (n) => String(n).padStart(2, '0');
-    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-  }
-
   function isOutgoingMessage (m) {
     if (!m) return false;
     if (m.direction === 'out') return true;
@@ -418,22 +362,18 @@
     return !!(myEmail && fromAddr && fromAddr === myEmail);
   }
 
-  function applySidebarCollapse () {
+  let sidebarResizeTimer = 0;
+  function applySidebarCollapse (skipFlip = false) {
     const root = document.documentElement;
     const left = $('left-sidebar');
     const right = $('right-sidebar');
-    const animateFlow = !state.liteMode && document.body.offsetWidth > 0;
 
-    // FLIP snapshot for left/right chat bubbles AND persistent bottom-left footer controls
-    let beforeRects = null;
-    if (animateFlow) {
-      const targets = document.querySelectorAll(
-        '.flow-row.flow-in, .flow-row.flow-out, #sync-status-pill, #btn-run-sync, #btn-open-settings, #btn-logout'
-      );
-      beforeRects = Array.from(targets).map((el) => {
-        const r = el.getBoundingClientRect();
-        return { el, left: r.left, top: r.top };
-      });
+    if (!skipFlip) {
+      root.setAttribute('data-sidebar-resizing', 'true');
+      if (sidebarResizeTimer) {
+        clearTimeout(sidebarResizeTimer);
+        sidebarResizeTimer = 0;
+      }
     }
 
     root.classList.toggle('pref-left-collapsed', !!state.leftCollapsed);
@@ -441,41 +381,23 @@
     if (left) left.classList.toggle('is-collapsed', !!state.leftCollapsed);
     if (right) right.classList.toggle('is-collapsed', !!state.rightCollapsed);
 
-    if (beforeRects && beforeRects.length) {
-      requestAnimationFrame(() => {
-        beforeRects.forEach(({ el, left: prevLeft, top: prevTop }) => {
-          const r = el.getBoundingClientRect();
-          if (r.width < 1 || r.height < 1) return;
-          const dx = prevLeft - r.left;
-          const dy = prevTop - r.top;
-          if ((Math.abs(dx) > 1 || Math.abs(dy) > 1) && typeof el.animate === 'function') {
-            el.animate(
-              [
-                { transform: 'translate3d(' + Math.round(dx) + 'px, ' + Math.round(dy) + 'px, 0)' },
-                { transform: 'translate3d(0, 0, 0)' },
-              ],
-              { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-            );
-          }
-        });
-      });
-    }
-
-    if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
-      window.setTimeout(() => {
-        window.LiquidUI.syncAllSegmented();
-        if (!state.liteMode) {
-          if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
-            window.LiquidUI.eagerInitGooeyTriggers();
-          }
-          if (window.BilalGlass && typeof window.BilalGlass.getEngine === 'function') {
-            try {
-              const eng = window.BilalGlass.getEngine();
-              if (eng && typeof eng.invalidateAll === 'function') eng.invalidateAll();
-            } catch {}
+    if (!skipFlip) {
+      sidebarResizeTimer = window.setTimeout(() => {
+        sidebarResizeTimer = 0;
+        root.removeAttribute('data-sidebar-resizing');
+        if (window.LiquidUI) {
+          if (typeof window.LiquidUI.syncAllSegmented === 'function') window.LiquidUI.syncAllSegmented();
+          if (typeof window.LiquidUI.mountAllGlassButtons === 'function' && $('workbench-view')) {
+            window.LiquidUI.mountAllGlassButtons($('workbench-view'));
           }
         }
-      }, 340);
+        if (!state.liteMode && window.BilalGlass && typeof window.BilalGlass.getEngine === 'function') {
+          try {
+            const eng = window.BilalGlass.getEngine();
+            if (eng && typeof eng.invalidateAll === 'function') eng.invalidateAll();
+          } catch {}
+        }
+      }, 170);
     }
   }
 
@@ -559,6 +481,10 @@
   }
 
   function closeTopModal () {
+    // 严格按真实视觉 Z 轴顺序每次只关闭最顶层一个浮层，避免按 Esc 同时击穿两层
+    if (window.LiquidUI && typeof window.LiquidUI.closeTopDropdown === 'function') {
+      if (window.LiquidUI.closeTopDropdown()) return true;
+    }
     const aiEffortMenu = $('ai-effort-menu');
     if (aiEffortMenu && !aiEffortMenu.classList.contains('hidden') && !aiEffortMenu.classList.contains('is-closing')) {
       closeAiEffortMenu();
@@ -575,6 +501,18 @@
       hidePopoverSmooth(aiModelMenu);
       return true;
     }
+    const openIds = ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'];
+    for (const id of openIds) {
+      const el = $(id);
+      if (el && !el.classList.contains('hidden') && !el.classList.contains('is-closing')) {
+        if (id === 'modal-confirm') closeConfirm(false);
+        else {
+          closeModal(id);
+          if (id === 'modal-image' && $('lightbox-img')) $('lightbox-img').removeAttribute('src');
+        }
+        return true;
+      }
+    }
     if (state.mobileLeftOpen || state.drawerRightOpen) {
       closeDrawers();
       return true;
@@ -587,25 +525,6 @@
     const aiPanel = $('ai-assistant-panel');
     if (aiPanel && aiPanel.classList.contains('open')) {
       closeAiPanel();
-      return true;
-    }
-    const openIds = ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'];
-    for (const id of openIds) {
-      const el = $(id);
-      if (el && !el.classList.contains('hidden') && !el.classList.contains('is-closing')) {
-        if (id === 'modal-confirm') closeConfirm(false);
-        else closeModal(id);
-        return true;
-      }
-    }
-    const filterPop = $('filter-popover');
-    if (filterPop && !filterPop.classList.contains('hidden') && !filterPop.classList.contains('is-closing')) {
-      hidePopoverSmooth(filterPop);
-      return true;
-    }
-    const moreMenu = $('detail-more-menu');
-    if (moreMenu && !moreMenu.classList.contains('hidden') && !moreMenu.classList.contains('is-closing')) {
-      hidePopoverSmooth(moreMenu);
       return true;
     }
     return false;
@@ -630,6 +549,7 @@
     } else {
       $('rec-status-label').textContent = initStatus ? (STATUS_LABEL[initStatus] || initStatus) : '不改状态';
     }
+    panel.inert = false;
     if (window.LiquidUI && typeof window.LiquidUI.openGooeySurface === 'function') {
       window.LiquidUI.openGooeySurface(panel, $('btn-open-record-panel'), { from: 'bottom' });
     } else {
@@ -641,7 +561,9 @@
   function closeRecordPanel () {
     const panel = $('record-float-panel');
     if (state.statusSplitCtrl) state.statusSplitCtrl.close();
-    if (!panel || !panel.classList.contains('open')) return;
+    if (!panel) return;
+    panel.inert = true;
+    if (!panel.classList.contains('open')) return;
     if (window.LiquidUI && typeof window.LiquidUI.closeGooeySurface === 'function') {
       window.LiquidUI.closeGooeySurface(panel, () => panel.classList.remove('open'));
     } else {
@@ -663,6 +585,7 @@
     if (!state.llmModels.length && state.summary && state.summary.llmConfigured) {
       fetchLlmModels({ silent: true });
     }
+    panel.inert = false;
     if (window.LiquidUI && typeof window.LiquidUI.openGooeySurface === 'function') {
       window.LiquidUI.openGooeySurface(panel, $('btn-open-ai-panel'), { from: 'bottom' });
     } else {
@@ -676,7 +599,9 @@
     closeAiEffortMenu();
     hidePopoverSmooth($('ai-model-menu'));
     const panel = $('ai-assistant-panel');
-    if (!panel || !panel.classList.contains('open')) return;
+    if (!panel) return;
+    panel.inert = true;
+    if (!panel.classList.contains('open')) return;
     if (window.LiquidUI && typeof window.LiquidUI.closeGooeySurface === 'function') {
       window.LiquidUI.closeGooeySurface(panel, () => panel.classList.remove('open'));
     } else {
@@ -685,17 +610,18 @@
   }
 
   function getAiHistory (caseId) {
-    if (!state.aiHistoryByCase.has(caseId)) {
-      state.aiHistoryByCase.set(caseId, []);
-    }
+    if (!state.aiHistoryByCase.has(caseId)) state.aiHistoryByCase.set(caseId, []);
     return state.aiHistoryByCase.get(caseId);
   }
 
   function renderAiMessages () {
     const el = $('ai-messages');
     if (!el) return;
-    const history = state.selectedId ? getAiHistory(state.selectedId) : [];
-    if (!history.length && !state.aiSending) {
+    const curId = Number(state.selectedId) || 0;
+    const history = curId ? getAiHistory(curId) : [];
+    const sending = curId > 0 && state.aiSendingCases.has(curId);
+    if ($('ai-chat-send')) $('ai-chat-send').disabled = sending;
+    if (!history.length && !sending) {
       el.innerHTML =
         '<div class="ai-welcome">' +
         '<div class="ai-welcome-title">✦ 基于当前事项的专属助手</div>' +
@@ -708,7 +634,7 @@
       '<div class="ai-msg-bubble">' + escapeHtml(m.content || '') + '</div>' +
       '</div>'
     ).join('');
-    if (state.aiSending) {
+    if (sending) {
       html += '<div class="ai-msg ai-msg-assistant"><div class="ai-msg-bubble is-thinking">正在思考中…</div></div>';
     }
     el.innerHTML = html;
@@ -716,41 +642,90 @@
   }
 
   async function sendAiPrompt (text) {
-    if (!state.selectedId || state.aiSending) return;
+    const caseId = Number(state.selectedId) || 0;
+    if (!caseId || state.aiSendingCases.has(caseId)) return;
     const prompt = String(text || '').trim();
     if (!prompt) return;
-    const caseId = state.selectedId;
     const history = getAiHistory(caseId);
+    const clearGen = state.aiClearGenByCase.get(caseId) || 0;
     history.push({ role: 'user', content: prompt });
     $('ai-chat-input').value = '';
-    state.aiSending = true;
-    $('ai-chat-send').disabled = true;
+    state.aiSendingCases.add(caseId);
     renderAiMessages();
     try {
-      const payload = { caseId, messages: history };
+      const payload = { caseId, messages: history.slice() };
       if (state.llmModel) payload.model = state.llmModel;
       payload.reasoningEffort = modelSupportsReasoning(state.llmModel) ? normalizeEffort(state.llmReasoningEffort) : '';
-      const { ok, data } = await api('/mail/chat', {
-        method: 'POST',
-        body: payload,
-      });
+      const { ok, data } = await api('/mail/chat', { method: 'POST', body: payload });
+      // 若等待期间用户清空了当前会话记录，则丢弃旧回复避免串台
+      if ((state.aiClearGenByCase.get(caseId) || 0) !== clearGen) return;
       if (ok && data && data.ok) {
         history.push({ role: 'assistant', content: data.reply || '（无回复内容）' });
       } else {
         history.push({ role: 'assistant', content: '⚠️ ' + ((data && data.error) || 'AI 请求失败') });
       }
     } catch (err) {
-      history.push({ role: 'assistant', content: '⚠️ 网络或服务错误：' + (err.message || err) });
+      if ((state.aiClearGenByCase.get(caseId) || 0) === clearGen) {
+        history.push({ role: 'assistant', content: '⚠️ 网络或服务错误：' + (err.message || err) });
+      }
     } finally {
-      state.aiSending = false;
-      $('ai-chat-send').disabled = false;
-      renderAiMessages();
+      state.aiSendingCases.delete(caseId);
+      if (Number(state.selectedId) === caseId) renderAiMessages();
     }
   }
 
-  // ---------- Auth Views ----------
-  function showLogin (errorMsg = '') {
+  // ---------- Auth Views & Session Wipe ----------
+  function closeAllOverlays () {
+    ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'].forEach((id) => {
+      const el = $(id);
+      if (el && !el.classList.contains('hidden')) {
+        el.classList.remove('is-closing', 'is-gooey-modal');
+        el.classList.add('hidden');
+      }
+    });
+    if ($('lightbox-img')) $('lightbox-img').removeAttribute('src');
+    if (window.LiquidUI && typeof window.LiquidUI.closeAllDropdowns === 'function') {
+      window.LiquidUI.closeAllDropdowns();
+    } else if (window.LiquidUI && typeof window.LiquidUI.closeTopDropdown === 'function') {
+      for (let i = 0; i < 6 && window.LiquidUI.closeTopDropdown(); i++) {}
+    }
+    closeRecordPanel();
+    closeAiPanel();
+    closeDrawers();
+  }
+
+  function revokeComposerPreviews () {
+    for (const f of state.composerFiles) {
+      if (f.previewUrl && f.previewUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(f.previewUrl); } catch {}
+      }
+    }
+  }
+
+  function wipeClientSessionState () {
+    window.clearTimeout(state.searchTimer);
+    if (state.casesAbort) { try { state.casesAbort.abort(); } catch {} state.casesAbort = null; }
+    if (state.detailAbort) { try { state.detailAbort.abort(); } catch {} state.detailAbort = null; }
+    state.cases = [];
+    state.casesFp = '';
+    state.detailFp = '';
+    state.selectedId = null;
+    state.selectedCase = null;
+    state.selectedMessages = [];
+    state.selectedRecords = [];
+    state.aiHistoryByCase.clear();
+    state.aiSendingCases.clear();
+    state.aiClearGenByCase.clear();
+    revokeComposerPreviews();
+    state.composerFiles = [];
+    if ($('case-list')) $('case-list').innerHTML = '';
+    if ($('messages-list')) $('messages-list').innerHTML = '';
+  }
+
+  function showLogin (errorMsg = '', { preserveDraft = false } = {}) {
     stopPolling();
+    closeAllOverlays();
+    if (!preserveDraft) wipeClientSessionState();
     state.user = null;
     if ($('login-password')) $('login-password').value = '';
     $('app-splash').classList.add('hidden');
@@ -787,7 +762,9 @@
     if (window.LiquidUI) {
       requestAnimationFrame(() => {
         if (typeof window.LiquidUI.syncAllSegmented === 'function') window.LiquidUI.syncAllSegmented();
-        if (typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') window.LiquidUI.eagerInitGooeyTriggers($('workbench-view'));
+        if (typeof window.LiquidUI.mountAllGlassButtons === 'function') {
+          window.LiquidUI.mountAllGlassButtons($('workbench-view'));
+        }
       });
     }
     refreshAll(true);
@@ -996,27 +973,54 @@
     }
   }
 
+  function computeCasesFp (list) {
+    return (Array.isArray(list) ? list : []).map((c) =>
+      `${c.id}:${c.status}:${c.pinned ? 1 : 0}:${c.updatedAt || ''}:${c.lastActivityAt || ''}:${c.messageCount || 0}:${c.pendingCount || 0}:${c.title || ''}`
+    ).join('|');
+  }
+
+  function computeDetailFp (c, msgs, recs) {
+    if (!c) return '';
+    return [
+      `${c.id}:${c.status}:${c.updatedAt || ''}:${c.summary || ''}:${c.title || ''}:${c.deletedAt || ''}:${c.archivedAt || ''}`,
+      (msgs || []).map((m) => `${m.id}:${m.analysisState || ''}:${(m.bodyZh || '').length}:${(m.attachNames || []).length}`).join(','),
+      (recs || []).map((r) => `${r.id}:${r.at || ''}:${r.status || ''}:${r.action || ''}`).join(','),
+    ].join('#');
+  }
+
   function startPolling () {
     if (state.pollTimer) return;
-    state.pollTimer = window.setInterval(async () => {
-      try {
-        const prevRunning = !!(state.summary && state.summary.running);
-        await loadSummary();
-        await loadCases(true);
-        if (state.selectedId) await loadCaseDetail(state.selectedId, true);
-        if (prevRunning && state.summary && !state.summary.running) {
-          stopPolling();
-          toast(state.summary.lastError ? '整理失败：' + state.summary.lastError : '邮件整理完成', state.summary.lastError ? 'error' : 'ok');
+    const schedule = () => {
+      state.pollTimer = window.setTimeout(async () => {
+        if (!state.pollTimer) return;
+        if (!state.pollInFlight) {
+          state.pollInFlight = true;
+          try {
+            const prevRunning = !!(state.summary && state.summary.running);
+            const tasks = [loadSummary(), loadCases(true)];
+            if (state.selectedId) tasks.push(loadCaseDetail(state.selectedId, true));
+            await Promise.all(tasks);
+            if (prevRunning && state.summary && !state.summary.running) {
+              stopPolling();
+              toast(state.summary.lastError ? '整理失败：' + state.summary.lastError : '邮件整理完成', state.summary.lastError ? 'error' : 'ok');
+              return;
+            }
+          } catch {} finally {
+            state.pollInFlight = false;
+          }
         }
-      } catch {}
-    }, 1800);
+        if (state.pollTimer) schedule();
+      }, 1800);
+    };
+    schedule();
   }
 
   function stopPolling () {
     if (state.pollTimer) {
-      window.clearInterval(state.pollTimer);
+      window.clearTimeout(state.pollTimer);
       state.pollTimer = null;
     }
+    state.pollInFlight = false;
   }
 
   async function loadSummary () {
@@ -1028,37 +1032,53 @@
 
   // ---------- Cases List ----------
   async function loadCases (silent = false) {
-    if (!silent) state.loadingCases = true;
+    if (state.casesAbort) {
+      try { state.casesAbort.abort(); } catch {}
+    }
+    const controller = new AbortController();
+    state.casesAbort = controller;
+    const reqSeq = ++state.casesReqSeq;
+
     const params = new URLSearchParams();
     params.set('status', state.statusTab);
-    if (state.search && state.searchScope === 'all') params.set('q', state.search);
+    if (state.search) params.set('q', state.search);
     if (state.from) params.set('from', state.from);
     if (state.to) params.set('to', state.to);
     if (state.sort) params.set('sort', state.sort);
 
-    const { ok, data } = await api('/mail/cases?' + params.toString());
-    state.loadingCases = false;
-    if (ok && data && data.ok) {
-      state.cases = Array.isArray(data.cases) ? data.cases : [];
-      renderCaseList();
+    let res;
+    try {
+      res = await api('/mail/cases?' + params.toString(), { signal: controller.signal });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      throw err;
+    }
+    if (reqSeq !== state.casesReqSeq) return;
+    if (res.ok && res.data && res.data.ok) {
+      const next = Array.isArray(res.data.cases) ? res.data.cases : [];
+      const fp = computeCasesFp(next) + '::' + state.searchScope + '::' + state.search + '::' + state.statusTab;
+      state.cases = next;
+      if (!silent || fp !== state.casesFp) {
+        state.casesFp = fp;
+        renderCaseList();
+      }
     }
   }
 
   function filterCasesByScope (list) {
     const scope = state.searchScope || 'all';
     const q = String(state.search || '').trim().toLowerCase();
+    if (scope === 'all') return list;
     return list.filter((c) => {
       const src = c.source || 'email';
-      if (scope === 'src_email' && src !== 'email') return false;
-      if (scope === 'src_chat' && src === 'email') return false;
+      if (scope === 'src_email') return src === 'email';
+      if (scope === 'src_chat') return src !== 'email';
       if (!q) return true;
       if (scope === 'customer') return String(c.customer || '').toLowerCase().includes(q);
       if (scope === 'title') return String(c.title || '').toLowerCase().includes(q);
       if (scope === 'summary') return String(c.summary || '').toLowerCase().includes(q);
       if (scope === 'email_addr') return String(c.fromAddrs || '').toLowerCase().includes(q);
-      // all / src_email / src_chat
-      const hay = [c.title, c.customer, c.fromAddrs, c.summary].join(' ').toLowerCase();
-      return scope === 'all' ? true : hay.includes(q);
+      return true;
     });
   }
 
@@ -1115,39 +1135,57 @@
     }).join('');
   }
 
-  // ---------- Case Detail ----------
+  // ---------- Case Detail（增量高亮 + 切换关闭跟进面板 + AbortController 防乱序串改）----------
   async function selectCase (id) {
-    state.selectedId = Number(id);
-    renderCaseList();
-    await loadCaseDetail(state.selectedId);
+    const nextId = Number(id);
+    if (!nextId) return;
+    if (nextId !== Number(state.selectedId)) {
+      closeRecordPanel();
+      if ($('rec-edit-id')) $('rec-edit-id').value = '';
+    }
+    const prevId = Number(state.selectedId);
+    state.selectedId = nextId;
+    const prevCard = prevId ? document.querySelector(`.case-card[data-case-id="${prevId}"]`) : null;
+    if (prevCard) { prevCard.classList.remove('active'); prevCard.setAttribute('aria-pressed', 'false'); }
+    const nextCard = document.querySelector(`.case-card[data-case-id="${nextId}"]`);
+    if (nextCard) { nextCard.classList.add('active'); nextCard.setAttribute('aria-pressed', 'true'); }
+    await loadCaseDetail(nextId);
   }
 
   async function loadCaseDetail (id, silent = false) {
-    const { ok, data } = await api('/mail/case?id=' + encodeURIComponent(id));
-    if (!ok || !data || !data.ok) {
-      if (!silent) toast((data && data.error) || '加载事项详情失败', 'error');
+    const targetId = Number(id);
+    if (!targetId) return;
+    if (state.detailAbort) {
+      try { state.detailAbort.abort(); } catch {}
+    }
+    const controller = new AbortController();
+    state.detailAbort = controller;
+    const reqSeq = ++state.detailReqSeq;
+
+    let res;
+    try {
+      res = await api('/mail/case?id=' + encodeURIComponent(targetId), { signal: controller.signal });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      throw err;
+    }
+    if (reqSeq !== state.detailReqSeq || targetId !== Number(state.selectedId)) return;
+    if (!res.ok || !res.data || !res.data.ok) {
+      if (!silent) toast((res.data && res.data.error) || '加载事项详情失败', 'error');
       return;
     }
-    state.selectedCase = data.case;
-    state.selectedMessages = Array.isArray(data.messages) ? data.messages : [];
-    state.selectedRecords = Array.isArray(data.records) ? data.records : [];
-    renderDetail();
-    renderRightPane();
-  }
-
-  function setDetailTab (tab) {
-    const next = (tab === 'emails' || tab === 'asks') ? tab : 'overview';
-    state.detailTab = next;
-    document.querySelectorAll('#detail-view-tabs .detail-tab').forEach((btn) => {
-      const key = btn.getAttribute('data-detail-tab') || btn.getAttribute('data-tab');
-      btn.classList.toggle('active', key === next);
-    });
-    const secSummary = $('section-summary');
-    const secAsks = $('section-asks');
-    const secEmails = $('section-emails');
-    if (secSummary) secSummary.classList.toggle('hidden', next !== 'overview');
-    if (secAsks) secAsks.classList.toggle('hidden', next === 'emails');
-    if (secEmails) secEmails.classList.toggle('hidden', next === 'asks');
+    const nextCase = res.data.case;
+    const nextMsgs = Array.isArray(res.data.messages) ? res.data.messages : [];
+    const nextRecs = Array.isArray(res.data.records) ? res.data.records : [];
+    const fp = computeDetailFp(nextCase, nextMsgs, nextRecs);
+    state.selectedCase = nextCase;
+    state.selectedMessages = nextMsgs;
+    state.selectedRecords = nextRecs;
+    if (!silent || fp !== state.detailFp) {
+      state.detailFp = fp;
+      renderDetail();
+      renderRightPane();
+    }
   }
 
   function renderDetail () {
@@ -1161,6 +1199,11 @@
     }
     if ($('detail-empty')) $('detail-empty').classList.add('hidden');
     if ($('detail-content')) $('detail-content').classList.remove('hidden');
+    requestAnimationFrame(() => {
+      if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function' && $('detail-content')) {
+        window.LiquidUI.mountAllGlassButtons($('detail-content'));
+      }
+    });
 
     const src = ALLOWED_SOURCE_SET.has(c.source) ? c.source : 'other';
     const srcBadge = $('detail-source-badge');
@@ -1209,18 +1252,29 @@
     const isDone = (!!c.archivedAt || c.status === 'done') && !isMuted;
     const moreMenu = $('detail-more-menu');
     if (moreMenu) {
+      // 保留 .dd-glide-pill 与 WebGL2 popup 画布节点，避免每次渲染销毁悬浮滑块与毛玻璃表面
+      Array.from(moreMenu.children).forEach((child) => {
+        if (
+          child.classList.contains('dd-glide-pill') ||
+          child.classList.contains('bilal-popup-surface-canvas') ||
+          child.hasAttribute('data-glass-hold') ||
+          child.hasAttribute('data-glass-card-shadow')
+        ) return;
+        child.remove();
+      });
+      let menuHtml = '';
       if (isDeleted) {
-        moreMenu.innerHTML =
+        menuHtml =
           '<button type="button" class="dropdown-item" data-case-action="restore">恢复事项</button>' +
           '<button type="button" class="dropdown-item danger" data-case-action="hard-delete">彻底删除</button>';
       } else if (isMuted) {
-        moreMenu.innerHTML =
+        menuHtml =
           '<button type="button" class="dropdown-item" data-case-action="append">追加消息 / 截图</button>' +
           '<button type="button" class="dropdown-item" data-case-action="reopen">恢复追踪</button>' +
           '<div class="dropdown-divider"></div>' +
           '<button type="button" class="dropdown-item danger" data-case-action="soft-delete">移入回收站</button>';
       } else {
-        moreMenu.innerHTML =
+        menuHtml =
           '<button type="button" class="dropdown-item" data-case-action="append">追加消息 / 截图</button>' +
           '<button type="button" class="dropdown-item" data-case-action="' + (isDone ? 'reopen' : 'complete') + '">' +
           (isDone ? '重新打开' : '标记完成') + '</button>' +
@@ -1228,6 +1282,7 @@
           '<div class="dropdown-divider"></div>' +
           '<button type="button" class="dropdown-item danger" data-case-action="soft-delete">移入回收站</button>';
       }
+      moreMenu.insertAdjacentHTML('beforeend', menuHtml);
     }
 
     // Dock meta text
@@ -1244,9 +1299,6 @@
 
     renderMessages();
     if (state.segControls.lang) state.segControls.lang.sync(state.viewMode, { instant: true });
-    if (window.LiquidUI && typeof window.LiquidUI.eagerInitGooeyTriggers === 'function') {
-      requestAnimationFrame(() => window.LiquidUI.eagerInitGooeyTriggers());
-    }
     if ($('ai-assistant-panel') && $('ai-assistant-panel').classList.contains('open')) {
       renderAiMessages();
     }
@@ -1260,6 +1312,7 @@
 
     const listEl = $('messages-list');
     if (!listEl) return;
+    listEl.dataset.viewMode = mode || 'bilingual';
 
     // Merge messages + internal records chronologically (oldest -> newest)
     const items = [];
@@ -1309,16 +1362,13 @@
 
       let bodyHtml = '';
       if (out) {
-        // Outgoing replies: original text only (no Chinese translation)
         bodyHtml = '<p class="bubble-text">' + escapeHtml(hasOrig ? m.bodyText : (m.bodyZh || '（无正文）')) + '</p>';
-      } else if (mode === 'bilingual' && hasOrig && hasZh) {
-        // Top-bottom stacked translation: original on top + 1px divider + Chinese below
+      } else if (hasOrig && hasZh) {
+        // 同时渲染双层并用 CSS [data-view-mode] 零 DOM 重建瞬时切换对照/中文/原文
         bodyHtml =
-          '<p class="bubble-text">' + escapeHtml(m.bodyText) + '</p>' +
+          '<p class="bubble-text bubble-orig">' + escapeHtml(m.bodyText) + '</p>' +
           '<div class="bubble-divider"></div>' +
-          '<p class="bubble-text bubble-text-zh">' + escapeHtml(m.bodyZh) + '</p>';
-      } else if (mode === 'zh' && hasZh) {
-        bodyHtml = '<p class="bubble-text">' + escapeHtml(m.bodyZh) + '</p>';
+          '<p class="bubble-text bubble-text-zh bubble-zh">' + escapeHtml(m.bodyZh) + '</p>';
       } else {
         bodyHtml = '<p class="bubble-text">' + escapeHtml(hasOrig ? m.bodyText : (m.bodyZh || '（无正文）')) + '</p>';
       }
@@ -1391,6 +1441,11 @@
     }
     if ($('right-empty')) $('right-empty').classList.add('hidden');
     if ($('right-content')) $('right-content').classList.remove('hidden');
+    requestAnimationFrame(() => {
+      if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function' && $('right-content')) {
+        window.LiquidUI.mountAllGlassButtons($('right-content'));
+      }
+    });
 
     const pendingCount = state.selectedMessages.filter((m) => m.analysisState !== 'done').length;
     const summaryEl = $('detail-summary');
@@ -1434,21 +1489,25 @@
   async function refreshAll (keepSelection = true) {
     await Promise.all([loadSummary(), loadCases(true)]);
     if (keepSelection && state.selectedId) {
-      const stillInList = state.cases.some((c) => Number(c.id) === Number(state.selectedId));
-      if (stillInList) {
-        await loadCaseDetail(state.selectedId, true);
-      } else {
-        await loadCaseDetail(state.selectedId, true).catch(() => {});
-      }
-    } else if (state.cases.length && !state.selectedId) {
+      await loadCaseDetail(state.selectedId, true);
+    } else if (state.cases.length) {
       await selectCase(state.cases[0].id);
+    } else {
+      state.selectedId = null;
+      state.selectedCase = null;
+      state.selectedMessages = [];
+      state.selectedRecords = [];
+      renderDetail();
+      renderRightPane();
     }
   }
 
-  // ---------- Composer (Create / Append) ----------
+  // ---------- Composer (Create / Append — URL.createObjectURL 零拷贝预览 + 读取计数锁) ----------
   function openComposer (mode, triggerEl) {
     state.composerMode = mode;
+    revokeComposerPreviews();
     state.composerFiles = [];
+    state.pendingFileReads = 0;
     state.composerSource = 'wechat';
     $('composer-title').textContent = mode === 'append' ? '追加消息' : '新建事项（微信 / QQ / 其他）';
     $('composer-submit').textContent = mode === 'append' ? '追加到当前事项' : '保存事项';
@@ -1462,28 +1521,57 @@
       b.classList.toggle('active', b.getAttribute('data-source') === state.composerSource);
     });
     openModal('modal-composer', triggerEl);
+    requestAnimationFrame(() => {
+      if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function' && $('modal-composer')) {
+        window.LiquidUI.mountAllGlassButtons($('modal-composer'), true);
+      }
+    });
+  }
+
+  function uniqueUploadName (file) {
+    const raw = String((file && file.name) || '').trim();
+    if (raw && raw.toLowerCase() !== 'image.png') return raw;
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    state.pasteSeq += 1;
+    return `截图-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${state.pasteSeq}.png`;
   }
 
   function addFilesToComposer (fileList) {
     const files = Array.from(fileList || []);
+    let runningTotal = state.composerFiles.reduce((acc, f) => acc + (Number(f.size) || 0), 0);
     for (const file of files) {
       if (file.size > MAX_UPLOAD_BYTES) {
-        toast('文件超过 12MB：' + file.name, 'warn');
+        toast('单个文件不能超过 12MB：' + (file.name || ''), 'warn');
         continue;
       }
+      if (runningTotal + file.size > MAX_TOTAL_UPLOAD_BYTES) {
+        toast('总附件大小超过 18MB 上限，请分批添加', 'warn');
+        continue;
+      }
+      runningTotal += file.size;
+      const previewUrl = isImageMime(file.type, file.name) ? URL.createObjectURL(file) : '';
+      const fileName = uniqueUploadName(file);
+      state.pendingFileReads += 1;
       const reader = new FileReader();
       reader.onload = () => {
+        state.pendingFileReads = Math.max(0, state.pendingFileReads - 1);
         const result = String(reader.result || '');
         const commaIdx = result.indexOf(',');
         const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
         state.composerFiles.push({
-          name: file.name || ('paste-' + Date.now() + '.png'),
+          name: fileName,
           mime: file.type || 'application/octet-stream',
           size: file.size,
           data: base64,
-          previewUrl: isImageMime(file.type, file.name) ? result : '',
+          previewUrl,
         });
         renderComposerFiles();
+      };
+      reader.onerror = () => {
+        state.pendingFileReads = Math.max(0, state.pendingFileReads - 1);
+        if (previewUrl) { try { URL.revokeObjectURL(previewUrl); } catch {} }
+        toast('读取附件失败：' + fileName, 'error');
       };
       reader.readAsDataURL(file);
     }
@@ -1612,7 +1700,12 @@
     anchorItem.classList.add('is-sub-active');
 
     Array.from(sub.children).forEach((child) => {
-      if (child.classList.contains('dd-glide-pill')) return;
+      if (
+        child.classList.contains('dd-glide-pill') ||
+        child.classList.contains('bilal-popup-surface-canvas') ||
+        child.hasAttribute('data-glass-hold') ||
+        child.hasAttribute('data-glass-card-shadow')
+      ) return;
       child.remove();
     });
     const optsHtml = EFFORT_OPTIONS.map((opt) => {
@@ -2052,19 +2145,25 @@
         applySidebarCollapse();
       });
     }
+    // Resize (rAF throttled) + matchMedia breakpoints
+    let resizeRaf = 0;
     window.addEventListener('resize', () => {
-      if (!isTabletOrMobileViewport()) {
-        if (state.mobileLeftOpen || state.drawerRightOpen) closeDrawers();
-      } else if (!isMobileViewport() && state.mobileLeftOpen) {
-        state.mobileLeftOpen = false;
-        const left = $('left-sidebar');
-        if (left) left.classList.remove('is-drawer-open');
-        syncDrawerBackdrop();
-      }
-      if (state.aiModelInlineTarget && !isMobileViewport()) {
-        state.aiModelInlineTarget = '';
-        renderLlmModelUI();
-      }
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        if (!isTabletOrMobileViewport()) {
+          if (state.mobileLeftOpen || state.drawerRightOpen) closeDrawers();
+        } else if (!isMobileViewport() && state.mobileLeftOpen) {
+          state.mobileLeftOpen = false;
+          const left = $('left-sidebar');
+          if (left) left.classList.remove('is-drawer-open');
+          syncDrawerBackdrop();
+        }
+        if (state.aiModelInlineTarget && !isMobileViewport()) {
+          state.aiModelInlineTarget = '';
+          renderLlmModelUI();
+        }
+      });
     }, { passive: true });
 
     // Click-to-copy customer email in floating header
@@ -2086,12 +2185,6 @@
       $('btn-new-case').addEventListener('click', () => {
         if (isMobileViewport()) closeDrawers();
         openComposer('create', $('btn-new-case'));
-      });
-    }
-    if ($('btn-append-msg')) {
-      $('btn-append-msg').addEventListener('click', () => {
-        if (!state.selectedId) return;
-        openComposer('append');
       });
     }
     if ($('btn-open-settings')) {
@@ -2184,15 +2277,23 @@
       }
     });
     $('btn-filter-apply').addEventListener('click', () => {
+      const nextFrom = $('filter-from').value;
+      const nextTo = $('filter-to').value;
+      if (nextFrom && nextTo && nextFrom > nextTo) {
+        toast('开始日期不能晚于结束日期', 'warn');
+        return;
+      }
+      window.clearTimeout(state.searchTimer);
       state.sort = $('filter-sort').value;
-      state.from = $('filter-from').value;
-      state.to = $('filter-to').value;
+      state.from = nextFrom;
+      state.to = nextTo;
       const active = !!(state.from || state.to || state.sort !== 'activity');
       $('filter-active-dot').classList.toggle('hidden', !active);
       hidePopoverSmooth($('filter-popover'));
       loadCases();
     });
     $('btn-filter-reset').addEventListener('click', () => {
+      window.clearTimeout(state.searchTimer);
       $('filter-sort').value = 'activity';
       $('filter-from').value = '';
       $('filter-to').value = '';
@@ -2200,7 +2301,7 @@
       state.from = '';
       state.to = '';
       $('filter-active-dot').classList.add('hidden');
-      $('filter-popover').classList.add('hidden');
+      hidePopoverSmooth($('filter-popover'));
       loadCases();
     });
 
@@ -2216,7 +2317,8 @@
       if (langTrack) {
         state.segControls.lang = window.LiquidUI.initDraggableSegmentedControl(langTrack, (val) => {
           state.viewMode = val;
-          renderMessages();
+          // 零 DOM 重建瞬时切换对照 / 中文 / 原文，保留展开的附件状态且不重播入场动画
+          if ($('messages-list')) $('messages-list').dataset.viewMode = val || 'bilingual';
         });
       }
       const settingsTrack = $('settings-tabs');
@@ -2377,28 +2479,31 @@
       chip.addEventListener('click', () => sendAiPrompt(chip.getAttribute('data-prompt')));
     });
 
-    // Case list delegation
+    // Case list delegation (optimistic pin + keyboard Enter/Space activation)
     $('case-list').addEventListener('click', async (e) => {
-      const groupBtn = e.target.closest('[data-toggle-group]');
-      if (groupBtn) {
-        const key = groupBtn.getAttribute('data-toggle-group');
-        if (state.collapsedDates.has(key)) state.collapsedDates.delete(key);
-        else state.collapsedDates.add(key);
-        groupBtn.closest('.date-group').classList.toggle('collapsed');
-        return;
-      }
       const pinBtn = e.target.closest('[data-pin-id]');
       if (pinBtn) {
         e.stopPropagation();
         const id = Number(pinBtn.getAttribute('data-pin-id'));
         const nextPinned = pinBtn.getAttribute('data-pinned') !== '1';
-        const { ok, data } = await api('/mail/case/pin', {
-          method: 'POST',
-          body: { id, pinned: nextPinned },
-        });
-        if (ok && data && data.ok) {
-          toast(nextPinned ? '已置顶' : '已取消置顶', 'ok');
-          loadCases(true);
+        const targetCase = state.cases.find((c) => Number(c.id) === id);
+        if (targetCase) {
+          targetCase.pinned = nextPinned;
+          renderCaseList();
+        }
+        try {
+          const { ok, data } = await api('/mail/case/pin', {
+            method: 'POST',
+            body: { id, pinned: nextPinned },
+          });
+          if (ok && data && data.ok) {
+            toast(nextPinned ? '已置顶' : '已取消置顶', 'ok');
+          } else {
+            if (targetCase) { targetCase.pinned = !nextPinned; renderCaseList(); }
+            toast((data && data.error) || '置顶操作失败', 'error');
+          }
+        } catch {
+          if (targetCase) { targetCase.pinned = !nextPinned; renderCaseList(); }
         }
         return;
       }
@@ -2408,16 +2513,14 @@
         if (isMobileViewport()) closeDrawers();
       }
     });
-
-    // View mode switch (guarded for legacy markup)
-    if ($('view-mode-tabs')) {
-      $('view-mode-tabs').addEventListener('click', (e) => {
-        const tab = e.target.closest('[data-mode]');
-        if (!tab) return;
-        state.viewMode = tab.getAttribute('data-mode');
-        renderMessages();
-      });
-    }
+    $('case-list').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest && e.target.closest('.case-card[data-case-id]');
+      if (!card || e.target.closest('button')) return;
+      e.preventDefault();
+      selectCase(Number(card.getAttribute('data-case-id')));
+      if (isMobileViewport()) closeDrawers();
+    });
 
     // Detail header actions
     $('btn-reanalyze').addEventListener('click', async () => {
@@ -2444,7 +2547,7 @@
 
     $('btn-export-md').addEventListener('click', () => {
       if (!state.selectedId) return;
-      window.location.href = '/mail/export?id=' + encodeURIComponent(state.selectedId);
+      downloadWithAuth('/mail/export?id=' + encodeURIComponent(state.selectedId), 'case-' + state.selectedId + '.md');
     });
 
     // Messages actions delegation
@@ -2464,10 +2567,11 @@
       const previewBtn = e.target.closest('[data-preview-url]');
       if (previewBtn) {
         const url = previewBtn.getAttribute('data-preview-url');
-        const name = previewBtn.getAttribute('data-preview-name');
-        $('lightbox-title').textContent = name || '图片预览';
+        const name = previewBtn.getAttribute('data-preview-name') || 'image';
+        $('lightbox-title').textContent = name;
         $('lightbox-img').src = url;
-        $('lightbox-download').href = url;
+        $('lightbox-download').href = url + (url.includes('?') ? '&' : '?') + 'download=1';
+        $('lightbox-download').setAttribute('download', name);
         openModal('modal-image', previewBtn);
         return;
       }
@@ -2479,9 +2583,7 @@
         const { ok, data } = await api('/mail/case/split', { method: 'POST', body: { messageId: msgId } });
         if (ok && data && data.ok) {
           toast('已拆出为新 Case #' + data.caseId, 'ok');
-          await loadSummary();
-          await loadCases(true);
-          if (state.selectedId) await loadCaseDetail(state.selectedId, true);
+          await Promise.all([loadCases(true), state.selectedId ? loadCaseDetail(state.selectedId, true) : Promise.resolve()]);
         } else {
           toast((data && data.error) || '拆分失败', 'error');
         }
@@ -2495,8 +2597,7 @@
         const { ok, data } = await api('/mail/message/delete', { method: 'POST', body: { messageId: msgId } });
         if (ok && data && data.ok) {
           toast('消息已删除', 'ok');
-          await loadCaseDetail(state.selectedId, true);
-          await loadCases(true);
+          await Promise.all([loadCaseDetail(state.selectedId, true), loadCases(true)]);
         } else {
           toast((data && data.error) || '删除失败', 'error');
         }
@@ -2512,22 +2613,19 @@
       const delRecBtn = e.target.closest('[data-del-record]');
       if (delRecBtn) {
         const recId = Number(delRecBtn.getAttribute('data-del-record'));
+        const yes = await confirmDialog('删除跟进记录', '确定删除这条跟进记录吗？删除后无法恢复。', '删除');
+        if (!yes) return;
         const { ok, data } = await api('/mail/record/delete', { method: 'POST', body: { id: recId } });
         if (ok && data && data.ok) {
+          if (Number($('rec-edit-id').value || 0) === recId) {
+            $('rec-edit-id').value = '';
+            closeRecordPanel();
+          }
           toast('记录已删除', 'ok');
           await loadCaseDetail(state.selectedId, true);
         }
       }
     });
-
-    // Detail view tabs (Overview / Emails / Asks)
-    if ($('detail-view-tabs')) {
-      $('detail-view-tabs').addEventListener('click', (e) => {
-        const tab = e.target.closest('.detail-tab');
-        if (!tab) return;
-        setDetailTab(tab.getAttribute('data-detail-tab') || tab.getAttribute('data-tab'));
-      });
-    }
 
     // Shared status & case-action handlers
     async function handleCaseStatusChange (status) {
@@ -2768,12 +2866,19 @@
     $('composer-file-list').addEventListener('click', (e) => {
       const rm = e.target.closest('[data-rm-file]');
       if (!rm) return;
-      state.composerFiles.splice(Number(rm.getAttribute('data-rm-file')), 1);
+      const [removed] = state.composerFiles.splice(Number(rm.getAttribute('data-rm-file')), 1);
+      if (removed && removed.previewUrl && removed.previewUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(removed.previewUrl); } catch {}
+      }
       renderComposerFiles();
     });
 
     $('composer-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (state.pendingFileReads > 0) {
+        toast('附件正在读取中，请稍候…', 'warn');
+        return;
+      }
       const text = $('composer-text').value.trim();
       if (!text && !state.composerFiles.length) {
         toast('请填写内容，或添加一张图片/附件', 'warn');
@@ -2994,11 +3099,15 @@
 
     // Seed Demo Data
     $('btn-seed-demo').addEventListener('click', async () => {
-      const yes = await confirmDialog('重新载入示例数据', '这将在当前数据库中导入一组演示用的客户邮件与手动事项，是否继续？', '导入示例');
+      const yes = await confirmDialog('重新载入示例数据', '这将在当前空数据库中导入一组演示用的客户邮件与手动事项，是否继续？', '导入示例');
       if (!yes) return;
       const { ok, data } = await api('/mail/demo/seed', { method: 'POST', body: {} });
       if (ok && data && data.ok !== false) {
-        toast('示例数据已载入', 'ok');
+        if (data.seeded === false) {
+          toast('当前已有事项数据，仅在空库时导入示例（请先清空业务数据）', 'warn', 3600);
+          return;
+        }
+        toast('已载入 ' + (data.count || 0) + ' 条示例数据', 'ok');
         closeModal('modal-settings');
         await refreshAll(false);
       } else {
@@ -3013,8 +3122,7 @@
       const { ok, data } = await api('/mail/clear', { method: 'POST', body: {} });
       if (ok && data && data.ok) {
         toast('业务数据已清空', 'ok');
-        state.selectedId = null;
-        state.selectedCase = null;
+        wipeClientSessionState();
         renderDetail();
         renderRightPane();
         closeModal('modal-settings');
@@ -3037,6 +3145,7 @@
   }
 
   function setStatusTab (tab) {
+    window.clearTimeout(state.searchTimer);
     state.statusTab = tab;
     updateStatusTabUI();
     loadCases();
@@ -3054,7 +3163,7 @@
     } catch {}
     applyTheme(saved);
     applyLiteMode(savedLite, false);
-    applySidebarCollapse();
+    applySidebarCollapse(true);
     bindEvents();
     checkAuth();
   }

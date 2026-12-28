@@ -144,8 +144,21 @@
       Math.round(Math.max(0, Math.min(pr.height, ty - pr.top))) + 'px';
   }
 
-  // Unified authentic WebGL2 Gooey SDF stretch for AI Assistant & Follow-up Card (same animation as Wallpaper)
-  // Defer inner button mounting until after the 300ms stretch lands so Frame 1 stays silky 60fps.
+  // Defer inner button mounting until after the 260ms stretch settles so Frame 1 stays silky 60fps.
+  const deferredMountTimers = new WeakMap();
+  function scheduleDeferredButtonMount (rootEl, delayMs = 260) {
+    if (!rootEl || isLite() || reducedMotion()) return;
+    const prev = deferredMountTimers.get(rootEl);
+    if (prev) clearTimeout(prev);
+    const t = window.setTimeout(() => {
+      deferredMountTimers.delete(rootEl);
+      if (rootEl.classList.contains('hidden')) return;
+      if (rootEl.classList.contains('liquid-panel') && !rootEl.classList.contains('open')) return;
+      mountAllGlassButtons(rootEl, true);
+    }, delayMs);
+    deferredMountTimers.set(rootEl, t);
+  }
+
   function openGooeySurface (panelEl, triggerEl, opts = {}) {
     if (!panelEl) return;
     panelEl.classList.add('open');
@@ -155,10 +168,7 @@
         activeGooeySurfaces.set(panelEl, { gooey, triggerEl });
         try {
           gooey.mountPanel(panelEl);
-          mountAllGlassButtons(panelEl);
-          requestAnimationFrame(() => {
-            if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
-          });
+          scheduleDeferredButtonMount(panelEl, 260);
           return;
         } catch {
           activeGooeySurfaces.delete(panelEl);
@@ -170,10 +180,7 @@
     if (triggerEl && !reducedMotion()) {
       setOriginFromTrigger(panelEl, triggerEl);
     }
-    mountAllGlassButtons(panelEl);
-    requestAnimationFrame(() => {
-      if (panelEl.classList.contains('open')) mountAllGlassButtons(panelEl);
-    });
+    scheduleDeferredButtonMount(panelEl, 260);
   }
 
   function closeGooeySurface (panelEl, onDone) {
@@ -201,8 +208,6 @@
     }
   }
 
-  // Unified authentic WebGL2 Gooey SDF stretch for Settings, Composer, Lightbox & Confirm modals
-  // Defer inner button mounting until after the 300ms stretch lands so Frame 1 stays silky 60fps.
   function openGooeyModal (backdropEl, triggerEl, opts = {}) {
     if (!backdropEl) return;
     backdropEl.classList.remove('is-closing', 'hidden', 'is-gooey-modal');
@@ -217,10 +222,10 @@
           activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
           try {
             gooey.mountPanel(card);
-            mountAllGlassButtons(backdropEl);
             requestAnimationFrame(() => {
-              if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
+              if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl, true);
             });
+            scheduleDeferredButtonMount(backdropEl, 260);
             return;
           } catch {
             activeGooeyModals.delete(backdropEl);
@@ -235,26 +240,27 @@
     if (triggerEl && !reducedMotion()) {
       requestAnimationFrame(() => setOriginFromTrigger(card, triggerEl));
     }
-    mountAllGlassButtons(backdropEl);
     requestAnimationFrame(() => {
-      if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl);
+      if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl, true);
     });
+    scheduleDeferredButtonMount(backdropEl, 260);
   }
 
-  // Helper: Gliding Pill Hover Highlight inside dropdown menus (Video 1 & 2)
+  // Self-healing gliding pill hover highlight inside dropdown menus (survives innerHTML updates)
   function attachMenuHoverGlide (menuEl, itemSelector = '.dropdown-item') {
     if (!menuEl || menuEl._lgGlideInit) return;
     menuEl._lgGlideInit = true;
 
-    let pill = menuEl.querySelector(':scope > .dd-glide-pill');
-    if (!pill) {
-      pill = document.createElement('span');
-      pill.className = 'dd-glide-pill';
-      pill.setAttribute('aria-hidden', 'true');
-      menuEl.insertBefore(pill, menuEl.firstChild);
-    }
+    const pill = document.createElement('span');
+    pill.className = 'dd-glide-pill';
+    pill.setAttribute('aria-hidden', 'true');
+    const ensurePill = () => {
+      if (pill.parentNode !== menuEl) menuEl.insertBefore(pill, menuEl.firstChild);
+    };
+    ensurePill();
 
     function moveTo (item) {
+      ensurePill();
       if (!item || item.offsetHeight === 0) {
         pill.style.opacity = '0';
         return;
@@ -605,9 +611,32 @@
     const opts = Array.from(menuEl.querySelectorAll('.liquid-dd-option'));
     if (!hl || !opts.length) return null;
 
+    // Portal out of any parent [data-glass-popup] so Bilal's nested listbox CSS/morph never hides options
+    if (menuEl.parentNode !== document.body) {
+      document.body.appendChild(menuEl);
+    }
+
     let dragging = false;
     let pointerId = -1;
     let activeIdx = 0;
+
+    function positionMenu () {
+      const r = triggerEl.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return;
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+      const menuW = Math.max(152, Math.round(r.width));
+      menuEl.style.minWidth = menuW + 'px';
+      let left = Math.round(r.left);
+      if (left + menuW > vw - 8) left = Math.max(8, vw - menuW - 8);
+      if (left < 8) left = 8;
+      let bottom = Math.round(vh - r.top + 8);
+      if (bottom < 8) bottom = 8;
+      menuEl.style.left = left + 'px';
+      menuEl.style.bottom = bottom + 'px';
+      menuEl.style.top = 'auto';
+      menuEl.style.right = 'auto';
+    }
 
     function moveHighlight (idx, instant) {
       activeIdx = Math.max(0, Math.min(opts.length - 1, idx));
@@ -650,17 +679,28 @@
     function open () {
       closeOtherPopovers(menuEl);
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = 0; }
+      positionMenu();
       menuEl.dataset.dropFrom = 'bottom';
-      menuEl.classList.remove('is-closing');
+      menuEl.classList.remove('is-closing', 'hidden');
       menuEl.classList.add('open');
       triggerEl.setAttribute('aria-expanded', 'true');
       activePopovers.add(menuEl);
       const gooey = !reducedMotion() ? getOrCreateGooey(triggerEl, 'bottom') : null;
       if (gooey) {
+        if (typeof gooey.refresh === 'function') {
+          try { gooey.refresh(); } catch {}
+        }
         try { gooey.mountPanel(menuEl); } catch {}
       }
-      requestAnimationFrame(() => moveHighlight(activeIdx, true));
+      requestAnimationFrame(() => {
+        positionMenu();
+        moveHighlight(activeIdx, true);
+      });
     }
+
+    window.addEventListener('resize', () => {
+      if (menuEl.classList.contains('open')) positionMenu();
+    });
 
     function close () {
       if (!menuEl.classList.contains('open')) return;
@@ -748,7 +788,10 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && menuEl.classList.contains('open')) close();
+      if (e.key === 'Escape' && menuEl.classList.contains('open')) {
+        e.stopPropagation();
+        close();
+      }
     });
 
     const ctrl = {
@@ -891,7 +934,10 @@
       }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !menu.classList.contains('hidden')) ctrl.close();
+      if (e.key === 'Escape' && !menu.classList.contains('hidden')) {
+        e.stopPropagation();
+        ctrl.close();
+      }
     });
     window.addEventListener('resize', () => {
       if (!menu.classList.contains('hidden')) positionMenu();
@@ -1090,6 +1136,9 @@
     function commitOpacity (v) {
       document.documentElement.style.setProperty('--glass-alpha', (v / 100).toFixed(2));
       document.documentElement.style.setProperty('--glass-blur-px', Math.round(12 + v * 0.12) + 'px');
+      if (window.BilalGlass && typeof window.BilalGlass.setGlassAlpha === 'function') {
+        window.BilalGlass.setGlassAlpha(v / 100);
+      }
     }
 
     function applyOpacity (val, immediate) {
@@ -1280,15 +1329,14 @@
     '.gooey-scope-trigger',
   ].join(', ');
 
-  // Re-enabled with drawDom eliminated, COHESION off, DPR capped <= 1.5, and idle pointer guard:
-  // every visible button now shares the EXACT crystal-clear Bilal WebGL2 [壁纸] liquid glass style!
-  function mountAllGlassButtons (root) {
-    if (isLite()) return;
+  // Skip already-mounted elements in O(1) unless forceRefresh is true; honor prefers-reduced-motion.
+  function mountAllGlassButtons (root, forceRefresh = false) {
+    if (isLite() || reducedMotion()) return;
     const scope = root && typeof root.querySelectorAll === 'function' ? root : document;
     const nodes = scope.querySelectorAll(GLASS_BUTTON_SEL);
     nodes.forEach((el) => {
       if (el._lgGooey) {
-        if (typeof el._lgGooey.refresh === 'function') el._lgGooey.refresh();
+        if (forceRefresh && typeof el._lgGooey.refresh === 'function') el._lgGooey.refresh();
         return;
       }
       if (el.closest('.lg-seg-track')) return;
@@ -1303,69 +1351,47 @@
     });
   }
 
-  function eagerInitGooeyTriggers (root) {
-    mountAllGlassButtons(root || document);
+  function eagerInitGooeyTriggers (root, forceRefresh = false) {
+    mountAllGlassButtons(root || document, forceRefresh);
   }
 
-  function initFresnelRimHighlight () {
-    if (isLite()) return;
-    let activeEl = null;
-    let activeRect = null;
-    let rafId = 0;
-    let lastX = 0;
-    let lastY = 0;
+  const DROPDOWN_IDS = ['rec-status-menu', 'search-scope-menu', 'detail-more-menu', 'filter-popover', 'wallpaper-popover', 'appearance-popover'];
 
-    function updateAngle () {
-      rafId = 0;
-      if (!activeEl || !activeRect) return;
-      const cx = activeRect.left + activeRect.width / 2;
-      const cy = activeRect.top + activeRect.height / 2;
-      const deg = (Math.atan2(lastY - cy, lastX - cx) * 180) / Math.PI + 90;
-      activeEl.style.setProperty('--rim-angle', deg.toFixed(1) + 'deg');
-    }
-
-    function clearActive () {
-      if (activeEl) {
-        activeEl.removeAttribute('data-rim-hot');
-        activeEl = null;
-        activeRect = null;
+  function closeTopDropdown () {
+    for (const id of DROPDOWN_IDS) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      if (el._lgSplitCtrl) {
+        if (el.classList.contains('open')) {
+          el._lgSplitCtrl.close();
+          return true;
+        }
+        continue;
+      }
+      if (!el.classList.contains('hidden')) {
+        const ctrl = gooeyPopovers.get(el);
+        if (ctrl && typeof ctrl.close === 'function') ctrl.close();
+        else el.classList.add('hidden');
+        return true;
       }
     }
+    return false;
+  }
 
-    document.addEventListener('pointerover', (e) => {
-      if (isLite() || e.pointerType !== 'mouse') return;
-      const el = e.target && e.target.closest ? e.target.closest(GLASS_BUTTON_SEL) : null;
-      if (!el || el.closest('.lg-seg-track') || (el.hasAttribute('data-glass-anchor') && el.hasAttribute('data-glass-ready'))) {
-        if (activeEl) clearActive();
-        return;
+  function closeAllDropdowns () {
+    for (const id of DROPDOWN_IDS) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      if (el._lgSplitCtrl) {
+        if (el.classList.contains('open')) el._lgSplitCtrl.close();
+        continue;
       }
-      if (el === activeEl) return;
-      clearActive();
-      activeEl = el;
-      activeRect = el.getBoundingClientRect();
-      el.setAttribute('data-rim-hot', '1');
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (!rafId) rafId = requestAnimationFrame(updateAngle);
-    }, { passive: true });
-
-    document.addEventListener('pointermove', (e) => {
-      if (!activeEl || e.pointerType !== 'mouse') return;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (!rafId) rafId = requestAnimationFrame(updateAngle);
-    }, { passive: true });
-
-    document.addEventListener('pointerout', (e) => {
-      if (!activeEl) return;
-      const related = e.relatedTarget;
-      if (!related || !activeEl.contains(related)) {
-        clearActive();
+      if (!el.classList.contains('hidden')) {
+        const ctrl = gooeyPopovers.get(el);
+        if (ctrl && typeof ctrl.close === 'function') ctrl.close();
+        else el.classList.add('hidden');
       }
-    }, { passive: true });
-
-    document.addEventListener('pointerleave', clearActive, { passive: true });
-    window.addEventListener('scroll', clearActive, { passive: true, capture: true });
+    }
   }
 
   window.LiquidUI = {
@@ -1381,6 +1407,8 @@
     mountAllGlassButtons,
     eagerInitGooeyTriggers,
     clampPopoverToViewport,
+    closeTopDropdown,
+    closeAllDropdowns,
   };
 
   // ========================================================================
@@ -1464,27 +1492,13 @@
     });
   }
 
-  function prewarmWallpaper () {
-    const wp = document.getElementById('wallpaper-layer');
-    if (!wp) return;
-    const bg = wp.style.backgroundImage || getComputedStyle(wp).backgroundImage || '';
-    const m = /url\(\s*["']?([^"')]+)["']?\s*\)/i.exec(bg);
-    if (m && m[1]) {
-      const img = new Image();
-      img.src = m[1];
-    }
-  }
-
   function boot () {
     initWallpaperManager();
-    prewarmWallpaper();
     initAppearanceControls();
     initSearchScopeDropdown();
     initHeaderPopovers();
-    initFresnelRimHighlight();
     initIosSwitches();
     mountAllGlassButtons(document);
-    requestAnimationFrame(() => mountAllGlassButtons(document));
   }
 
   if (document.readyState === 'loading') {

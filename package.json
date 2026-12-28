@@ -3,6 +3,13 @@
   "version": "0.9.1",
   "description": "客户邮件整理与事项跟进面板：抓邮件、建 Case、记处理过程。",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node web/server.js",
+    "test": "node --test test/clean-body.mjs test/llm-models.mjs test/sync-policy.mjs test/smoke.mjs test/audit-regressions.mjs"
+  },
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",

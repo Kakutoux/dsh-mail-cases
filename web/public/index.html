@@ -6,10 +6,17 @@
   <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex, nofollow">
   <title>Mail Cases · 液态玻璃工作台</title>
-  <link rel="stylesheet" href="./styles.css?v=20261226zl">
-  <script src="./boot.js?v=20261226zl"></script>
+  <link rel="stylesheet" href="./styles.css?v=20261228f">
+  <script src="./boot.js?v=20261228e"></script>
 </head>
 <body>
+  <svg hidden aria-hidden="true" style="display:none">
+    <defs>
+      <symbol id="ico-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="ico-brand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="4"/><path d="M3.5 7.5 11.1 13a1.6 1.6 0 0 0 1.8 0l7.6-5.5"/><circle cx="18.5" cy="6.5" r="2.2" fill="currentColor" stroke="none" opacity="0.85"/></symbol>
+      <symbol id="ico-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    </defs>
+  </svg>
   <!-- Full-Bleed Wallpaper Layer (center transparent, sidebars frosted over it) -->
   <div id="wallpaper-layer" aria-hidden="true"></div>
 
@@ -430,11 +437,11 @@
         </div>
 
         <!-- Split & Morph Overlay A: Follow-up Record Floating Card -->
-        <div id="record-float-panel" class="liquid-panel record-float-panel lg-popover" role="dialog" aria-label="跟进记录">
+        <div id="record-float-panel" class="liquid-panel record-float-panel lg-popover" role="dialog" aria-label="跟进记录" inert>
           <div class="float-panel-head">
             <span id="record-panel-title" class="float-panel-title">添加跟进记录</span>
             <button id="btn-close-record-panel" class="icon-btn icon-btn-xs" type="button" aria-label="关闭跟进记录面板">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              <svg><use href="#ico-close"/></svg>
             </button>
           </div>
           <form id="record-form" class="record-float-form">
@@ -474,7 +481,7 @@
         </div>
 
         <!-- Split & Morph Overlay B: AI Assistant Full-Center Workspace -->
-        <div id="ai-assistant-panel" class="liquid-panel ai-assistant-panel lg-popover" role="dialog" aria-label="AI 助手">
+        <div id="ai-assistant-panel" class="liquid-panel ai-assistant-panel lg-popover" role="dialog" aria-label="AI 助手" inert>
           <div class="ai-panel-head">
             <div class="ai-panel-title-group">
               <span class="ai-badge-icon" aria-hidden="true">✦</span>
@@ -534,7 +541,7 @@
         <section class="intel-section">
           <div class="intel-head">
             <span class="intel-title"><span aria-hidden="true">✦</span> AI 摘要</span>
-            <button id="btn-reanalyze" class="intel-action-link" type="button" title="重新调用 AI 提炼摘要与建议">重新提炼</button>
+            <button id="btn-reanalyze" class="btn btn-glass btn-xs" type="button" title="重新调用 AI 提炼摘要与建议">重新提炼</button>
           </div>
           <p id="detail-summary" class="intel-summary-text"></p>
         </section>
@@ -639,9 +646,9 @@
       <div class="settings-tabs-wrap">
         <div class="lg-seg-track settings-seg-track" id="settings-tabs" role="tablist">
           <span class="lg-seg-thumb" aria-hidden="true"></span>
-          <button class="lg-seg-option active" type="button" role="tab" data-stab="mail" data-val="mail">邮箱配置</button>
-          <button class="lg-seg-option" type="button" role="tab" data-stab="llm" data-val="llm">AI 模型</button>
-          <button class="lg-seg-option" type="button" role="tab" data-stab="account" data-val="account">账号与数据</button>
+          <button class="lg-seg-option active" type="button" role="tab" aria-selected="true" data-stab="mail" data-val="mail">邮箱配置</button>
+          <button class="lg-seg-option" type="button" role="tab" aria-selected="false" data-stab="llm" data-val="llm">AI 模型</button>
+          <button class="lg-seg-option" type="button" role="tab" aria-selected="false" data-stab="account" data-val="account">账号与数据</button>
         </div>
       </div>
 
@@ -699,7 +706,7 @@
           </label>
           <label class="field-group">
             <span class="field-label">API Key</span>
-            <input id="set-llm-key" type="password" class="input-plain" placeholder="sk-…（留空表示保持原有 Key）" autocomplete="new-password">
+            <input id="set-llm-key" type="password" class="input-plain" placeholder="sk-…（留空表示保持原有 Key）" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true">
           </label>
           <label class="field-group">
             <span class="field-label">模型名称</span>
@@ -747,6 +754,7 @@
 
           <form id="settings-pwd-form" class="settings-card glass-card">
             <div class="card-title-sm">修改登录密码</div>
+            <input type="text" name="username" autocomplete="username" class="hidden" tabindex="-1" aria-hidden="true">
             <div class="form-grid-2">
               <label class="field-group">
                 <span class="field-label">当前密码</span>
@@ -795,7 +803,7 @@
         </div>
       </div>
       <div class="lightbox-body">
-        <img id="lightbox-img" src="" alt="附件预览">
+        <img id="lightbox-img" alt="附件预览" decoding="async">
       </div>
     </div>
   </div>
@@ -818,8 +826,8 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="./bilal-lens.js?v=20261226zl" defer></script>
-  <script src="./liquid-interactions.js?v=20261226zl" defer></script>
-  <script src="./app.js?v=20261226zl" defer></script>
+  <script src="./bilal-lens.js?v=20261228e" defer></script>
+  <script src="./liquid-interactions.js?v=20261228e" defer></script>
+  <script src="./app.js?v=20261228e" defer></script>
 </body>
 </html>
