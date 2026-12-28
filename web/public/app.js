@@ -1510,7 +1510,9 @@
     state.pendingFileReads = 0;
     state.composerSource = 'wechat';
     $('composer-title').textContent = mode === 'append' ? '追加消息' : '新建事项（微信 / QQ / 其他）';
-    $('composer-submit').textContent = mode === 'append' ? '追加到当前事项' : '保存事项';
+    const prevSubmitText = $('composer-submit').textContent;
+    const nextSubmitText = mode === 'append' ? '追加到当前事项' : '保存事项';
+    $('composer-submit').textContent = nextSubmitText;
     $('composer-title-wrap').classList.toggle('hidden', mode === 'append');
     $('composer-customer').value = mode === 'append' && state.selectedCase ? (state.selectedCase.customer || '') : '';
     $('composer-input-title').value = '';
@@ -1521,11 +1523,14 @@
       b.classList.toggle('active', b.getAttribute('data-source') === state.composerSource);
     });
     openModal('modal-composer', triggerEl);
-    requestAnimationFrame(() => {
-      if (window.LiquidUI && typeof window.LiquidUI.mountAllGlassButtons === 'function' && $('modal-composer')) {
-        window.LiquidUI.mountAllGlassButtons($('modal-composer'), true);
-      }
-    });
+    if (prevSubmitText !== nextSubmitText) {
+      window.setTimeout(() => {
+        const sub = $('composer-submit');
+        if (sub && sub._lgGooey && typeof sub._lgGooey.refresh === 'function') {
+          sub._lgGooey.refresh();
+        }
+      }, 220);
+    }
   }
 
   function uniqueUploadName (file) {

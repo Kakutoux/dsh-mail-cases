@@ -3065,6 +3065,15 @@ html:not([data-lite="true"]) [data-glass-popup][data-ending-style] > :not(canvas
   transition: opacity 90ms ease !important;
   pointer-events: none !important;
 }
+/* Sync modal & floating glass panel content reveal with Bilal WebGL2 glass box arrival */
+html:not([data-lite="true"]) :is(.modal-backdrop.is-gooey-modal .modal-card, .modal-backdrop.is-gooey-modal .lightbox-card, .liquid-panel)[data-glass-popup]:not([data-glass-off]) > :not(canvas):not([data-glass-hold]):not([data-glass-card-shadow]) {
+  opacity: calc(var(--glass-out, 0) * clamp(0, calc(var(--glass-items, 0) / max(var(--glass-fade, 0.14), 0.01)), 1));
+}
+html:not([data-lite="true"]) :is(.modal-backdrop.is-gooey-modal .modal-card, .modal-backdrop.is-gooey-modal .lightbox-card, .liquid-panel)[data-glass-popup][data-glass-arriving]:not([data-glass-off]) > :not(canvas):not([data-glass-hold]):not([data-glass-card-shadow]) {
+  translate: 0 calc((1 - clamp(0, calc(var(--glass-items, 0) / max(var(--glass-fade, 0.14), 0.01)), 1)) * 6px);
+  will-change: opacity, translate;
+  pointer-events: none;
+}
 .liquid-panel[data-glass-popup] {
   transform: none !important;
   filter: none !important;

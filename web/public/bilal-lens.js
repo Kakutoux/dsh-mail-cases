@@ -2441,7 +2441,7 @@ function createEngine() {
             st.height = `${m.height}px`;
         }
         const area = Math.max(1, m.width * m.height);
-        const areaCap = Math.sqrt(240000 / area);
+        const areaCap = Math.sqrt(160000 / area);
         const dpr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, 1.5, areaCap));
         const devW = Math.max(2, Math.round(m.width * dpr));
         const devH = Math.max(2, Math.round(m.height * dpr));
@@ -2936,6 +2936,9 @@ function createEngine() {
         let waiting = false;
         let regroup = meltsChanged;
         meltsChanged = false;
+        const frameStart = performance.now();
+        let staticDrawn = 0;
+        let budgetDeferred = false;
         for (const v of views){
             const stepped = v.step(dt, still);
             const pulled = stepPull(v, dt, still);
@@ -2959,17 +2962,25 @@ function createEngine() {
             }
             if (moving || glowing || v.dirty || again || relight || fading) {
                 const onlyRelight = !(moving || glowing || v.dirty || again || fading);
-                if (onlyRelight && pointer.active) {
-                    const litInfo = lights.get(v);
-                    if (litInfo && (Math.abs(pointer.x - litInfo.sx) > litInfo.hx + 160 || Math.abs(pointer.y - litInfo.sy) > litInfo.hy + 160)) {
-                        continue;
+                if (onlyRelight) {
+                    if (v.isPanel) continue;
+                    if (pointer.active) {
+                        const litInfo = lights.get(v);
+                        if (litInfo && (Math.abs(pointer.x - litInfo.sx) > litInfo.hx + 160 || Math.abs(pointer.y - litInfo.sy) > litInfo.hy + 160)) {
+                            continue;
+                        }
                     }
+                }
+                if (!moving && !glowing && staticDrawn > 0 && performance.now() - frameStart > 8) {
+                    budgetDeferred = true;
+                    continue;
                 }
                 const kept = !(moving || glowing || v.dirty || again || relight);
                 const refresh = v.dirty;
                 v.dirty = false;
                 v.repaint = false;
                 const lightOnly = !(moving || glowing || refresh || again);
+                if (!moving && !glowing) staticDrawn++;
                 if (melts) due.push({
                     v,
                     refresh,
@@ -3006,7 +3017,7 @@ function createEngine() {
             }
             if (again) wake();
         }
-        if (turning.size || waiting) wake();
+        if (turning.size || waiting || budgetDeferred) wake();
     };
     const wake = ()=>{
         if (!raf && !dead && !paused) raf = requestAnimationFrame(frame);
@@ -3087,14 +3098,24 @@ function createEngine() {
         capture: true
     });
     const pointerMoveOpenCheck = { count: 0 };
+    let lastWakeX = -999;
+    let lastWakeY = -999;
+    let lastWakeAt = 0;
     window.addEventListener('pointermove', (e)=>{
         if (e.pointerType !== 'mouse') return;
         pointer.x = e.clientX;
         pointer.y = e.clientY;
         pointer.active = true;
         pointer.moved = true;
-        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], [data-glass-popup], .lg-seg-track, .has-bilal-switch') : null;
-        if (!target && !turning.size && !pulls.size && !pointerMoveOpenCheck.count) return;
+        const target = e.target && e.target.closest ? e.target.closest('[data-glass-host], .lg-seg-track, .has-bilal-switch') : null;
+        if (!target && !turning.size && !pulls.size) return;
+        if (!pulls.size && !turning.size) {
+            const now = e.timeStamp || performance.now();
+            if (now - lastWakeAt < 32 && Math.abs(e.clientX - lastWakeX) < 3 && Math.abs(e.clientY - lastWakeY) < 3) return;
+            lastWakeX = e.clientX;
+            lastWakeY = e.clientY;
+            lastWakeAt = now;
+        }
         wake();
     }, {
         passive: true
@@ -5442,20 +5463,11 @@ function createMorph(matchWidth, opening, from) {
                         const b = el.getBoundingClientRect();
                         return b.width > 0 && b.height > 0 && b.right > region.left && b.left < region.right && b.bottom > region.top && b.top < region.bottom;
                     });
-                    const aged = now - page.at > 120;
                     const carried = rides && page.scrolled;
                     page.scrolled = false;
-                    const again = !!page.ctx && (page.stale || key !== page.key && !rides || !moving && aged && !carried);
+                    const again = !!page.ctx && (page.stale || key !== page.key && !rides);
                     clearTimeout(page.timer);
                     page.timer = 0;
-                    if (carried && aged && !again && !moving) {
-                        whenSettled((timer)=>page.timer = timer, ()=>{
-                            page.stale = true;
-                            if (triggerView) triggerView.repaint = true;
-                            if (panelView) panelView.repaint = true;
-                            engine?.wake();
-                        });
-                    }
                     if (page.ctx && again) {
                         page.stale = false;
                         page.wpVersion = wpVer;
@@ -6015,7 +6027,7 @@ function createMorph(matchWidth, opening, from) {
         const onScroll = (ev)=>{
             const t = ev.target;
             // 仅当滚动容器实际包含当前按钮或展开面板时才重绘，避免滚动列表/聊天流唤醒全屏 50 个静止按钮
-            if (t instanceof Element && !t.contains(el) && !(panelEl && t.contains(panelEl))) return;
+            if (t instanceof Element && !t.contains(el) && !(content && t.contains(content))) return;
             if (!(t instanceof Element)) {
                 for (const p of [...pages, panelPage]) if (p) p.scrolled = true;
             }
@@ -6087,6 +6099,7 @@ function createMorph(matchWidth, opening, from) {
             canvas,
             ctx,
             dirty: true,
+            isPanel: true,
             visible: el.hasAttribute('data-open'),
             choices: grows,
             step: ()=>moving,

@@ -144,9 +144,9 @@
       Math.round(Math.max(0, Math.min(pr.height, ty - pr.top))) + 'px';
   }
 
-  // Defer inner button mounting until after the 260ms stretch settles so Frame 1 stays silky 60fps.
+  // Defer inner button mounting until after the 220ms stretch settles so Frame 1 stays silky 60fps.
   const deferredMountTimers = new WeakMap();
-  function scheduleDeferredButtonMount (rootEl, delayMs = 260) {
+  function scheduleDeferredButtonMount (rootEl, delayMs = 220, forceRefresh = false) {
     if (!rootEl || isLite() || reducedMotion()) return;
     const prev = deferredMountTimers.get(rootEl);
     if (prev) clearTimeout(prev);
@@ -154,7 +154,7 @@
       deferredMountTimers.delete(rootEl);
       if (rootEl.classList.contains('hidden')) return;
       if (rootEl.classList.contains('liquid-panel') && !rootEl.classList.contains('open')) return;
-      mountAllGlassButtons(rootEl, true);
+      mountAllGlassButtons(rootEl, forceRefresh);
     }, delayMs);
     deferredMountTimers.set(rootEl, t);
   }
@@ -222,10 +222,7 @@
           activeGooeyModals.set(backdropEl, { gooey, card, triggerEl });
           try {
             gooey.mountPanel(card);
-            requestAnimationFrame(() => {
-              if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl, true);
-            });
-            scheduleDeferredButtonMount(backdropEl, 260);
+            scheduleDeferredButtonMount(backdropEl, 220, false);
             return;
           } catch {
             activeGooeyModals.delete(backdropEl);
@@ -240,10 +237,7 @@
     if (triggerEl && !reducedMotion()) {
       requestAnimationFrame(() => setOriginFromTrigger(card, triggerEl));
     }
-    requestAnimationFrame(() => {
-      if (!backdropEl.classList.contains('hidden')) mountAllGlassButtons(backdropEl, true);
-    });
-    scheduleDeferredButtonMount(backdropEl, 260);
+    scheduleDeferredButtonMount(backdropEl, 220, false);
   }
 
   // Self-healing gliding pill hover highlight inside dropdown menus (survives innerHTML updates)
