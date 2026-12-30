@@ -43,7 +43,7 @@
     }
 
     if (!isLite && window.CSS && 'paintWorklet' in window.CSS) {
-      window.CSS.paintWorklet.addModule('./smooth-corners.js?v=20261228h').then(function () {
+      window.CSS.paintWorklet.addModule('./smooth-corners.js?v=20261230a').then(function () {
         window.__mcSmoothCornersLoaded = true;
         if (root.getAttribute('data-lite') !== 'true') {
           root.classList.add('has-smooth-corners');

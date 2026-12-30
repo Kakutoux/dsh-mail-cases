@@ -480,8 +480,29 @@
     syncDrawerBackdrop();
   }
 
+  function openSettingsTab (tab = 'mail', triggerEl = null) {
+    if (isMobileViewport()) closeDrawers();
+    loadSettings();
+    const settingsBody = $('modal-settings') && $('modal-settings').querySelector('.modal-body-scroll');
+    if (settingsBody) settingsBody.scrollTop = 0;
+    openModal('modal-settings', triggerEl || $('btn-open-settings'));
+    if (tab && tab in SETTINGS_TAB_ORDER) {
+      switchSettingsTab(tab, false);
+      if (state.segControls && state.segControls.settings) {
+        state.segControls.settings.sync(tab, { instant: true });
+      }
+    }
+    if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
+      requestAnimationFrame(() => window.LiquidUI.syncAllSegmented());
+    }
+  }
+
   function closeTopModal () {
     // 严格按真实视觉 Z 轴顺序每次只关闭最顶层一个浮层，避免按 Esc 同时击穿两层
+    if (window.MailCasesGuide && typeof window.MailCasesGuide.isTourActive === 'function' && window.MailCasesGuide.isTourActive()) {
+      window.MailCasesGuide.stopTour(true);
+      return true;
+    }
     if (window.LiquidUI && typeof window.LiquidUI.closeTopDropdown === 'function') {
       if (window.LiquidUI.closeTopDropdown()) return true;
     }
@@ -501,11 +522,12 @@
       hidePopoverSmooth(aiModelMenu);
       return true;
     }
-    const openIds = ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'];
+    const openIds = ['modal-confirm', 'modal-image', 'modal-guide', 'modal-composer', 'modal-settings'];
     for (const id of openIds) {
       const el = $(id);
       if (el && !el.classList.contains('hidden') && !el.classList.contains('is-closing')) {
         if (id === 'modal-confirm') closeConfirm(false);
+        else if (id === 'modal-guide' && window.MailCasesGuide) window.MailCasesGuide.closeModal(true);
         else {
           closeModal(id);
           if (id === 'modal-image' && $('lightbox-img')) $('lightbox-img').removeAttribute('src');
@@ -676,7 +698,10 @@
 
   // ---------- Auth Views & Session Wipe ----------
   function closeAllOverlays () {
-    ['modal-confirm', 'modal-image', 'modal-composer', 'modal-settings'].forEach((id) => {
+    if (window.MailCasesGuide && typeof window.MailCasesGuide.stopTour === 'function') {
+      window.MailCasesGuide.stopTour(false);
+    }
+    ['modal-confirm', 'modal-image', 'modal-guide', 'modal-composer', 'modal-settings'].forEach((id) => {
       const el = $(id);
       if (el && !el.classList.contains('hidden')) {
         el.classList.remove('is-closing', 'is-gooey-modal');
@@ -751,6 +776,7 @@
     } catch {}
   }
 
+  let skipGuideAutoOnce = false;
   function showWorkbench (user) {
     state.user = user || { username: 'admin' };
     const name = state.user.username || 'admin';
@@ -778,6 +804,7 @@
       sessionStorage.removeItem('mc_mode_switching');
       sessionStorage.removeItem('mc_reopen_settings_tab');
     } catch {}
+    skipGuideAutoOnce = reopenTab === 'account';
     if (reopenTab === 'account') {
       requestAnimationFrame(() => {
         loadSettings();
@@ -932,6 +959,13 @@
   function renderSummary (summary) {
     if (!summary) return;
     state.summary = summary;
+    if (window.MailCasesGuide) {
+      if (skipGuideAutoOnce) {
+        if (typeof window.MailCasesGuide.syncStatus === 'function') window.MailCasesGuide.syncStatus(summary);
+      } else if (typeof window.MailCasesGuide.maybeAutoOpen === 'function') {
+        window.MailCasesGuide.maybeAutoOpen(summary);
+      }
+    }
     if (summary.accountEmail || summary.email) {
       state.accountEmail = summary.accountEmail || summary.email || '';
     }
@@ -2193,21 +2227,49 @@
       });
     }
     if ($('btn-open-settings')) {
-      $('btn-open-settings').addEventListener('click', () => {
+      $('btn-open-settings').addEventListener('click', () => openSettingsTab(currentSettingsTab || 'mail', $('btn-open-settings')));
+    }
+
+    // Onboarding Guide entry, checklist jumps & spotlight tour triggers
+    if ($('btn-open-guide')) {
+      $('btn-open-guide').addEventListener('click', () => {
         if (isMobileViewport()) closeDrawers();
-        loadSettings();
-        const settingsBody = $('modal-settings') && $('modal-settings').querySelector('.modal-body-scroll');
-        if (settingsBody) settingsBody.scrollTop = 0;
-        openModal('modal-settings', $('btn-open-settings'));
-        if (window.LiquidUI && typeof window.LiquidUI.syncAllSegmented === 'function') {
-          requestAnimationFrame(() => window.LiquidUI.syncAllSegmented());
+        if (window.MailCasesGuide) window.MailCasesGuide.openModal($('btn-open-guide'));
+      });
+    }
+    if ($('btn-replay-guide')) {
+      $('btn-replay-guide').addEventListener('click', () => {
+        closeModal('modal-settings');
+        if (window.MailCasesGuide) {
+          window.setTimeout(() => window.MailCasesGuide.openModal($('btn-open-guide')), 120);
         }
       });
     }
+    if ($('btn-guide-dismiss')) {
+      $('btn-guide-dismiss').addEventListener('click', () => {
+        if (window.MailCasesGuide) window.MailCasesGuide.closeModal(true);
+      });
+    }
+    if ($('btn-guide-start-tour')) {
+      $('btn-guide-start-tour').addEventListener('click', () => {
+        if (window.MailCasesGuide) window.MailCasesGuide.startTour();
+      });
+    }
+    document.querySelectorAll('[data-guide-goto]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.getAttribute('data-guide-goto') || 'mail';
+        if (window.MailCasesGuide) window.MailCasesGuide.closeModal(false);
+        window.setTimeout(() => openSettingsTab(tab, $('btn-open-settings')), 120);
+      });
+    });
 
     // Close modals
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-      btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close-modal')));
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-close-modal');
+        if (id === 'modal-guide' && window.MailCasesGuide) window.MailCasesGuide.closeModal(true);
+        else closeModal(id);
+      });
     });
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => {
@@ -2215,6 +2277,7 @@
           // 豁免核心编辑弹窗：点击外部不关闭，避免误触丢失输入
           if (bd.id === 'modal-settings' || bd.id === 'modal-composer') return;
           if (bd.id === 'modal-confirm') closeConfirm(false);
+          else if (bd.id === 'modal-guide' && window.MailCasesGuide) window.MailCasesGuide.closeModal(true);
           else closeModal(bd.id);
         }
       });

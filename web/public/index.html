@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex, nofollow">
   <title>Mail Cases · 液态玻璃工作台</title>
-  <link rel="stylesheet" href="./styles.css?v=20261228h">
-  <script src="./boot.js?v=20261228h"></script>
+  <link rel="stylesheet" href="./styles.css?v=20261230a">
+  <script src="./boot.js?v=20261230a"></script>
 </head>
 <body>
   <svg hidden aria-hidden="true" style="display:none">
@@ -146,12 +146,21 @@
           </button>
           <span class="sidebar-brand-title">Mail Cases</span>
         </div>
-        <button id="btn-new-case" class="btn btn-ink btn-xs sidebar-new-btn" type="button" title="新建事项">
-          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-            <path d="M12 5v14M5 12h14"/>
-          </svg>
-          <span>新建</span>
-        </button>
+        <div class="sidebar-top-actions">
+          <button id="btn-open-guide" class="icon-btn icon-btn-xs sidebar-guide-btn" type="button" title="新手上手指南" aria-label="新手上手指南">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M9.6 9.3a2.4 2.4 0 1 1 3.7 2c-.8.5-1.3 1-1.3 1.9"/>
+              <circle cx="12" cy="16.8" r="0.6" fill="currentColor" stroke="none"/>
+            </svg>
+          </button>
+          <button id="btn-new-case" class="btn btn-ink btn-xs sidebar-new-btn" type="button" title="新建事项">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M12 5v14M5 12h14"/>
+            </svg>
+            <span>新建</span>
+          </button>
+        </div>
       </div>
 
       <div class="sidebar-controls">
@@ -781,6 +790,7 @@
                 <span>导出全部 JSON</span>
               </a>
               <button id="btn-reclean-bodies" type="button" class="btn btn-glass btn-sm">清洗历史正文</button>
+              <button id="btn-replay-guide" type="button" class="btn btn-glass btn-sm">查看新手指南</button>
               <button id="btn-seed-demo" type="button" class="btn btn-glass btn-sm">重新载入示例数据</button>
               <button id="btn-clear-data" type="button" class="btn btn-danger btn-sm">清空业务数据</button>
             </div>
@@ -824,10 +834,63 @@
     </div>
   </div>
 
+  <!-- Modal: Onboarding Welcome & Setup Checklist -->
+  <div id="modal-guide" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+    <div class="modal-card modal-card-guide lg-popover">
+      <div class="modal-head">
+        <h3 id="guide-modal-title" class="modal-title"><span aria-hidden="true">✦</span> Mail Cases 上手指南</h3>
+        <button class="icon-btn icon-btn-sm modal-close" type="button" data-close-modal="modal-guide" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-checklist" aria-label="基础配置清单">
+          <div id="guide-check-mail" class="guide-check-item">
+            <span class="guide-check-dot" aria-hidden="true"></span>
+            <div class="guide-check-info">
+              <div class="guide-check-title">配置企业邮箱（IMAP + 客户端授权码）</div>
+              <div id="guide-mail-status" class="guide-check-sub">待配置</div>
+            </div>
+            <button type="button" class="btn btn-glass btn-xs" data-guide-goto="mail">去配置</button>
+          </div>
+          <div id="guide-check-llm" class="guide-check-item">
+            <span class="guide-check-dot" aria-hidden="true"></span>
+            <div class="guide-check-info">
+              <div class="guide-check-title">配置 AI 模型（中英翻译与摘要提炼）</div>
+              <div id="guide-llm-status" class="guide-check-sub">待配置</div>
+            </div>
+            <button type="button" class="btn btn-glass btn-xs" data-guide-goto="llm">去配置</button>
+          </div>
+        </div>
+
+        <div class="guide-tips-grid">
+          <div class="guide-tip-card">
+            <div class="guide-tip-title">邮件自动建单规则</div>
+            <p class="guide-tip-text"><strong>外部发件人 + 主送我 + 标星</strong> 自动建单；后续双方往来（含已发送）自动归并；仅抄送或内部域名不建单。</p>
+          </div>
+          <div class="guide-tip-card">
+            <div class="guide-tip-title">三栏日常跟进</div>
+            <p class="guide-tip-text">左栏按状态/范围筛选，中栏一键切换 <code>中英对照 / 原文 / 中文</code>，右栏只读查看 AI 摘要、需求与建议。</p>
+          </div>
+          <div class="guide-tip-card">
+            <div class="guide-tip-title">实用小技巧</div>
+            <p class="guide-tip-text">左上角 <code>+ 新建</code> 支持直接 <code>Ctrl+V</code> 贴微信/QQ 截图；底部 <code>+ 添加跟进记录</code> 可顺手改状态；左下角 ⚡ 可一键切轻量化模式防卡顿，<code>Esc</code> 随时关浮层。</p>
+          </div>
+        </div>
+
+        <div class="modal-foot guide-modal-foot">
+          <button id="btn-guide-dismiss" type="button" class="btn btn-glass btn-sm">直接开始</button>
+          <button id="btn-guide-start-tour" type="button" class="btn btn-ink btn-sm"><span class="ai-sparkle" aria-hidden="true">✦</span> 30 秒带你逛界面</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="./bilal-lens.js?v=20261228i" defer></script>
-  <script src="./liquid-interactions.js?v=20261228h" defer></script>
-  <script src="./app.js?v=20261228h" defer></script>
+  <script src="./bilal-lens.js?v=20261230a" defer></script>
+  <script src="./liquid-interactions.js?v=20261230a" defer></script>
+  <script src="./onboarding.js?v=20261230a" defer></script>
+  <script src="./app.js?v=20261230a" defer></script>
 </body>
 </html>

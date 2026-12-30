@@ -116,6 +116,7 @@ const STATIC_ASSETS = new Map([
   ['/styles.css', { file: 'styles.css', mime: 'text/css; charset=utf-8', compress: true }],
   ['/app.js', { file: 'app.js', mime: 'text/javascript; charset=utf-8', compress: true }],
   ['/liquid-interactions.js', { file: 'liquid-interactions.js', mime: 'text/javascript; charset=utf-8', compress: true }],
+  ['/onboarding.js', { file: 'onboarding.js', mime: 'text/javascript; charset=utf-8', compress: true }],
   ['/bilal-lens.js', { file: 'bilal-lens.js', mime: 'text/javascript; charset=utf-8', compress: true }],
   ['/smooth-corners.js', { file: 'smooth-corners.js', mime: 'text/javascript; charset=utf-8', compress: true }],
   ['/favicon.svg', { absolute: ROOT_ICON_FILE, mime: 'image/svg+xml', compress: true }],
